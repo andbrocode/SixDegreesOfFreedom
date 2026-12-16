@@ -15,7 +15,7 @@
 #
 # Publish:
 #   1. Bump __version__ in src/sixdegrees/__init__.py
-#   2. Create a GitHub Release (e.g. tag v1.0.3)
+#   2. Create a GitHub Release (e.g. tag v1.0.4; body from CHANGELOG.md)
 
 name: Publish to PyPI
 

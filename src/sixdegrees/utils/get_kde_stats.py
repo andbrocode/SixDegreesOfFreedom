@@ -24,10 +24,27 @@ def get_kde_stats(_baz, _ccc, _baz_steps=5, Ndegree=180, plot=False):
             - kde_values: KDE probability density values
             - kde_angles: Angles corresponding to KDE values
             - kde_dev: KDE deviation
+            - kde_mad: Median absolute deviation about the shifted peak
     """
-    # define angles for kde and histogram
+    _baz = np.asarray(_baz)
+    _ccc = np.asarray(_ccc)
+    valid_mask = np.isfinite(_baz) & np.isfinite(_ccc)
+    _baz = _baz[valid_mask]
+    _ccc = _ccc[valid_mask]
+
     kde_angles = np.arange(0, 361, 1)
     hist_angles = np.arange(0, 365, 5)
+
+    if len(_baz) < 5:
+        return {
+            'baz_estimate': np.nan,
+            'kde_max': np.nan,
+            'shift': np.nan,
+            'kde_values': np.array([]),
+            'kde_angles': kde_angles,
+            'kde_dev': np.nan,
+            'kde_mad': np.nan,
+        }
 
     # get first kde estimate to determine the shift
     kde = sts.gaussian_kde(_baz, weights=_ccc, bw_method='scott')
@@ -44,19 +61,28 @@ def get_kde_stats(_baz, _ccc, _baz_steps=5, Ndegree=180, plot=False):
     kde_max_shifted = np.argmax(kde_shifted.pdf(kde_angles))
 
     # get the estimate of the backazimuth corrected for the shift
-    baz_estimate = kde_max_shifted - shift
+    baz_estimate = (kde_max_shifted - shift) % 360
 
-    # shift new kde
+    # shift new kde (densities are left alone; only the angle axis wraps)
     kde_angles_new = (kde_angles - shift) % 360
-    kde_values_new = (kde_shifted.pdf(kde_angles)) % 360
+    kde_values_new = kde_shifted.pdf(kde_angles)
 
     # resort the new kde
     idx = np.argsort(kde_angles_new)
     kde_angles_new = kde_angles_new[idx]
     kde_values_new = kde_values_new[idx]
 
-    # get deviation
-    dev = int(np.round(np.sqrt(np.cov(_baz_shifted, aweights=_ccc)), 0))
+    # get deviation in the shifted frame
+    try:
+        weighted_mean = np.average(_baz_shifted, weights=_ccc)
+        weighted_variance = np.average((_baz_shifted - weighted_mean)**2, weights=_ccc)
+        dev = int(np.round(np.sqrt(weighted_variance), 0))
+    except Exception:
+        dev = int(np.round(np.std(_baz_shifted), 0))
+
+    # MAD about the shifted peak. The estimate is in the original frame.
+    delta = (_baz_shifted - kde_max_shifted + 180.0) % 360.0 - 180.0
+    mad = int(np.round(np.median(np.abs(delta)), 0))
 
     if plot:
         plt.figure(figsize=(10, 5))
@@ -96,6 +122,7 @@ def get_kde_stats(_baz, _ccc, _baz_steps=5, Ndegree=180, plot=False):
         'kde_values': kde_values_new,
         'kde_angles': kde_angles_new,
         'kde_dev': dev,
+        'kde_mad': mad,
     }
 
     return out

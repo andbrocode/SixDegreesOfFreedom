@@ -14,6 +14,7 @@ from typing import List, Optional
 def plot_frequency_patterns(azimuth_angles: np.ndarray, min_projections: np.ndarray, 
                           max_projections: np.ndarray, velocity_range: List[float], 
                           optional_amplitude_uncertainty: float = 1e-7,
+                          amplitude: float = 1.0,
                           log_scale: bool = False,
                           save_path: Optional[str] = None) -> None:
     """
@@ -30,6 +31,9 @@ def plot_frequency_patterns(azimuth_angles: np.ndarray, min_projections: np.ndar
         log_scale (bool): Whether to use logarithmic scale for frequency axis (default: False)
         save_path (str, optional): Path to save the plot. If None, displays the plot
     """
+    if amplitude <= 0:
+        raise ValueError("amplitude must be positive")
+
     # Convert azimuth to radians for polar plot
     azimuth_rad = np.radians(azimuth_angles)
     
@@ -38,8 +42,8 @@ def plot_frequency_patterns(azimuth_angles: np.ndarray, min_projections: np.ndar
     min_projections = np.abs(min_projections)
     
     # Replace invalid values with NaN
-    max_projections = np.where(np.isfinite(max_projections) & (max_projections > 0), max_projections, np.nan)
-    min_projections = np.where(np.isfinite(min_projections) & (min_projections > 0), min_projections, np.nan)
+    max_projections = np.where(np.isfinite(max_projections) & (max_projections > 10), max_projections, np.nan)
+    min_projections = np.where(np.isfinite(min_projections) & (min_projections > 10), min_projections, np.nan)
     
     # Create figure with two subplots side by side
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 8), facecolor='white',
@@ -51,8 +55,8 @@ def plot_frequency_patterns(azimuth_angles: np.ndarray, min_projections: np.ndar
     # Calculate and plot frequencies for each velocity
     for i, velocity in enumerate(velocity_range):
         # Calculate frequencies
-        fmin = optional_amplitude_uncertainty * velocity / max_projections
-        fmax = 0.25 * velocity / max_projections
+        fmin = optional_amplitude_uncertainty * velocity / (amplitude * max_projections)
+        fmax = 0.25 * velocity / min_projections
         
         # Handle invalid values
         fmin = np.where(np.isfinite(fmin) & (fmin > 0), fmin, np.nan)
@@ -125,6 +129,7 @@ def plot_frequency_patterns(azimuth_angles: np.ndarray, min_projections: np.ndar
 def plot_frequency_patterns_simple(azimuth_angles: np.ndarray, min_projections: np.ndarray, 
                                  max_projections: np.ndarray, velocity_range: List[float], 
                                  optional_amplitude_uncertainty: float = 1e-7,
+                                 amplitude: float = 1.0,
                                  log_scale: bool = False,
                                  save_path: Optional[str] = None) -> None:
     """
@@ -140,6 +145,9 @@ def plot_frequency_patterns_simple(azimuth_angles: np.ndarray, min_projections: 
         log_scale (bool): Whether to use logarithmic scale for frequency axis (default: False)
         save_path (str, optional): Path to save the plot. If None, displays the plot
     """
+    if amplitude <= 0:
+        raise ValueError("amplitude must be positive")
+
     # Convert azimuth to radians for polar plot
     azimuth_rad = np.radians(azimuth_angles)
     
@@ -148,8 +156,8 @@ def plot_frequency_patterns_simple(azimuth_angles: np.ndarray, min_projections: 
     min_projections = np.abs(min_projections)
     
     # Replace invalid values with NaN
-    max_projections = np.where(np.isfinite(max_projections) & (max_projections > 0), max_projections, np.nan)
-    min_projections = np.where(np.isfinite(min_projections) & (min_projections > 0), min_projections, np.nan)
+    max_projections = np.where(np.isfinite(max_projections) & (max_projections > 10), max_projections, np.nan)
+    min_projections = np.where(np.isfinite(min_projections) & (min_projections > 10), min_projections, np.nan)
     
     # Create figure with two subplots side by side
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 8), facecolor='white',
@@ -161,8 +169,8 @@ def plot_frequency_patterns_simple(azimuth_angles: np.ndarray, min_projections: 
     # Calculate and plot frequencies for each velocity
     for i, velocity in enumerate(velocity_range):
         # Calculate frequencies
-        fmin = optional_amplitude_uncertainty * velocity / max_projections
-        fmax = 0.25 * velocity / max_projections
+        fmin = optional_amplitude_uncertainty * velocity / (amplitude * max_projections)
+        fmax = 0.25 * velocity / min_projections
         
         # Handle invalid values
         fmin = np.where(np.isfinite(fmin) & (fmin > 0), fmin, np.nan)

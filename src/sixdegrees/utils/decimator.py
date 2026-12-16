@@ -127,38 +127,39 @@ class Decimator:
         # Make a copy to avoid modifying the original
         tr_work = tr.copy()
         
-        # Get current sampling rate
-        current_freq = tr_work.stats.sampling_rate
-        
-        # Check if decimation is needed
-        if current_freq <= self.target_freq:
+        current_freq = float(tr_work.stats.sampling_rate)
+        if current_freq <= self.target_freq * (1.0 + 1e-8):
             return tr_work
-            
-        # Calculate decimation factor
-        decim_factor = int(current_freq / self.target_freq)
-        
-        # Get prime factors for cascaded decimation
-        factors = self._get_prime_factors(decim_factor)
-        
-        # Apply cascaded decimation
-        for factor in factors:
-            # Calculate Nyquist frequency for current stage
-            nyquist = current_freq / 2.0
-            
-            # Design anti-aliasing filter
-            # Use 0.8 of Nyquist as cutoff to ensure good anti-aliasing
-            freq = 0.8 * (nyquist / factor)
-            
-            # Apply zero-phase anti-aliasing filter
-            tr_work.filter('lowpass', freq=freq, corners=8, zerophase=True)
-            
-            # Decimate
-            tr_work.decimate(factor=factor, no_filter=True)
-            
-            # Update current frequency
-            current_freq = tr_work.stats.sampling_rate
-        
+
+        ratio = current_freq / float(self.target_freq)
+        nearest = int(round(ratio))
+        integer_ratio = (
+            nearest >= 2
+            and abs(current_freq / nearest - self.target_freq) <= 1e-6 * self.target_freq
+        )
+        if integer_ratio:
+            self._decimate_by_integer(tr_work, nearest)
+            return tr_work
+
+        # Integer stages must not pass the target. The leftover ratio is then
+        # below 2, so the final resample is an interpolation, not a truncation
+        # of current/target to an integer.
+        max_integer = int(np.floor(ratio))
+        if max_integer >= 2:
+            self._decimate_by_integer(tr_work, max_integer)
+        if tr_work.stats.sampling_rate > self.target_freq * (1.0 + 1e-8):
+            tr_work.resample(self.target_freq, no_filter=False)
         return tr_work
+
+    def _decimate_by_integer(self, tr_work: Trace, decim_factor: int) -> None:
+        """Cascaded integer decimation with an anti-alias filter at each stage."""
+        current_freq = float(tr_work.stats.sampling_rate)
+        for factor in self._get_prime_factors(int(decim_factor)):
+            nyquist = current_freq / 2.0
+            freq = 0.8 * (nyquist / factor)
+            tr_work.filter('lowpass', freq=freq, corners=8, zerophase=True)
+            tr_work.decimate(factor=factor, no_filter=True)
+            current_freq = float(tr_work.stats.sampling_rate)
     
     def decimate_stream(self, st: Stream) -> Stream:
         """

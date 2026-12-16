@@ -1,0 +1,154 @@
+label=updated
+sixdegrees_file=/home/andbro/cursorfiles/sixdegrees/src/sixdegrees/__init__.py
+sixdegrees_version=1.0.3
+python=/home/andbro/anaconda3/envs/sixdegrees/bin/python
+sys_path_head=['/home/andbro/cursorfiles/sixdegrees/tmp/romy_nb_compare', '/home/andbro/cursorfiles/sixdegrees/src', '/home/andbro/anaconda3/envs/sixdegrees/lib/python310.zip', '/home/andbro/anaconda3/envs/sixdegrees/lib/python3.10', '/home/andbro/anaconda3/envs/sixdegrees/lib/python3.10/lib-dynload']
+
+Executing notebook in-process for label=updated ...
+
+[updated] cell 2
+
+[updated] cell 5
+
+[updated] cell 7
+
+[updated] cell 9
+Found event:
+Origin time: 2023-09-08T22:11:01.405000Z
+Magnitude: 6.8 mww
+Location: 31.058°N, -8.385°E
+Depth: 19.0 km
+Epicentral Distance: 2526.01 km
+Epicentral Distance: 22.7°
+Backazimuth: 228.40°
+
+[updated] cell 12
+ -> file ./config/config_ROMY_M6.8_20230908.yml already exists. Aborting...
+
+[updated] cell 14
+-> fetching XX.ROMY..BHZ data from mseed file
+-> fetching XX.ROMY..BHN data from mseed file
+-> fetching XX.ROMY..BHE data from mseed file
+3 Trace(s) in Stream:
+XX.ROMY..BHZ | 2023-09-08T22:12:58.989999Z - 2023-09-08T23:00:00.989999Z | 20.0 Hz, 56441 samples
+XX.ROMY..BHN | 2023-09-08T22:12:58.990000Z - 2023-09-08T23:00:00.990000Z | 20.0 Hz, 56441 samples
+XX.ROMY..BHE | 2023-09-08T22:12:58.990000Z - 2023-09-08T23:00:00.990000Z | 20.0 Hz, 56441 samples
+-> fetching XX.ROMY..BJZ data from mseed file
+-> fetching XX.ROMY..BJN data from mseed file
+-> fetching XX.ROMY..BJE data from mseed file
+3 Trace(s) in Stream:
+XX.ROMY..BJZ | 2023-09-08T22:12:59.011600Z - 2023-09-08T23:00:01.011600Z | 20.0 Hz, 56441 samples
+XX.ROMY..BJN | 2023-09-08T22:12:58.999400Z - 2023-09-08T23:00:00.999400Z | 20.0 Hz, 56441 samples
+XX.ROMY..BJE | 2023-09-08T22:12:59.036600Z - 2023-09-08T23:00:00.986600Z | 20.0 Hz, 56440 samples
+-> resampling stream to 5 Hz
+6 Trace(s) in Stream:
+XX.ROMY..LHZ | 2023-09-08T22:12:58.989999Z - 2023-09-08T23:00:00.789999Z | 5.0 Hz, 14110 samples
+XX.ROMY..LHN | 2023-09-08T22:12:58.990000Z - 2023-09-08T23:00:00.790000Z | 5.0 Hz, 14110 samples
+XX.ROMY..LHE | 2023-09-08T22:12:58.990000Z - 2023-09-08T23:00:00.790000Z | 5.0 Hz, 14110 samples
+XX.ROMY..LJZ | 2023-09-08T22:12:59.011600Z - 2023-09-08T23:00:00.811600Z | 5.0 Hz, 14110 samples
+XX.ROMY..LJN | 2023-09-08T22:12:58.999400Z - 2023-09-08T23:00:00.799400Z | 5.0 Hz, 14110 samples
+XX.ROMY..LJE | 2023-09-08T22:12:59.036600Z - 2023-09-08T23:00:00.836600Z | 5.0 Hz, 14110 samples
+
+[updated] cell 16
+
+[updated] cell 18
+ -> trim_stream: window 2023-09-08T22:12:59.036600Z -> 2023-09-08T23:00:00.789999Z
+    initial npts=[14110, 14110, 14110, 14110, 14110, 14110], rates=[5.0]
+    linear interpolation -> 5.0 Hz, anchored at 2023-09-08T22:12:59.036600Z
+    final: starttimes={'2023-09-08T22:12:59.036600Z'}, npts={14109}, rates={5.0}
+
+[updated] cell 20
+
+[updated] cell 23
+
+[updated] cell 25
+-> polarity for channel HZ changed from 1 to -1
+
+[updated] cell 27
+
+[updated] cell 29
+  saved 01_cell29_fig.png
+
+[updated] cell 31
+  saved 02_cell31_fig.png
+
+[updated] cell 33
+  saved 03_cell33_fig.png
+
+[updated] cell 36
+baz_max = 235, baz_std = 20
+  saved 04_cell36_backazimuth.png
+
+[updated] cell 38
+baz_max = 231, baz_std = 10
+  saved 05_cell38_backazimuth.png
+
+[updated] cell 40
+Using precomputed love backazimuth results
+
+Estimated BAz Love = 235° (CC ≥ 0.8)
+Using precomputed rayleigh backazimuth results
+
+Estimated BAz Rayleigh = 231° (CC ≥ 0.8)
+Computing tangent wave backazimuth...
+
+Estimated BAz Tangent = 232° (CC ≥ 0.8)
+  saved 06_cell40_fig, _results.png
+
+[updated] cell 42
+Using precomputed love backazimuth results
+Using precomputed rayleigh backazimuth results
+Using precomputed tangent backazimuth results
+
+[updated] cell 43
+ERROR plotting theoretical great circle: Format specifier missing precision
+/home/andbro/cursorfiles/sixdegrees/src/sixdegrees/plots/plot_backazimuth_map.py:619: UserWarning: This figure includes Axes that are not compatible with tight_layout, so results might be incorrect.
+  plt.tight_layout()
+  saved 07_cell43_fig.png
+
+[updated] cell 45
+Using event BAZ 228.4
+Using event BAZ 228.4
+
+[updated] cell 46
+  saved 08_cell46_fig.png
+  saved 09_cell46_fig.png
+
+[updated] cell 48
+
+[updated] cell 49
+
+[updated] cell 50
+  saved 10_cell50_fig_traces_love.png
+  saved 11_cell50_fig_traces_love.png
+
+[updated] cell 51
+  saved 12_cell51_fig_curves.png
+
+[updated] cell 53
+Theoretical P-arrival: 2023-09-08T22:16:02.016641Z
+Theoretical S-arrival: 2023-09-08T22:20:10.994445Z
+  saved 13_cell53_fig.png
+
+[updated] cell 54
+Theoretical P-arrival: 2023-09-08T22:16:02.016641Z
+Theoretical S-arrival: 2023-09-08T22:20:10.994445Z
+  saved 14_cell54_fig.png
+[updated] wrote executed notebook /home/andbro/cursorfiles/sixdegrees/tmp/romy_nb_compare/workdir/XROMY_analysis_demo1_updated_executed.ipynb
+
+[updated] saved 14 figures to /home/andbro/cursorfiles/sixdegrees/tmp/romy_nb_compare/plots/updated
+errors: 0
+  01_cell29_fig.png
+  02_cell31_fig.png
+  03_cell33_fig.png
+  04_cell36_backazimuth.png
+  05_cell38_backazimuth.png
+  06_cell40_fig, _results.png
+  07_cell43_fig.png
+  08_cell46_fig.png
+  09_cell46_fig.png
+  10_cell50_fig_traces_love.png
+  11_cell50_fig_traces_love.png
+  12_cell51_fig_curves.png
+  13_cell53_fig.png
+  14_cell54_fig.png

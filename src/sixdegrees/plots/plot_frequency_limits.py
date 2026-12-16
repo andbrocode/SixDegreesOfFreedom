@@ -14,6 +14,7 @@ from typing import List, Optional, Dict, Any
 def plot_frequency_limits(freq_results: Dict[str, Any], 
                          velocity_range: Optional[List[float]] = None,
                          amplitude_uncertainty: float = 0.02,
+                         amplitude: float = 1.0,
                          log_scale: bool = True,
                          figsize: tuple = (12, 8),
                          save_path: Optional[str] = None) -> None:
@@ -27,7 +28,8 @@ def plot_frequency_limits(freq_results: Dict[str, Any],
             - 'min_projections': Minimum projection distances
         velocity_range (List[float], optional): List of velocities in m/s. 
                                               If None, uses [1000, 2000, 3000, 4000]
-        amplitude_uncertainty (float): Amplitude uncertainty factor (default: 0.02)
+        amplitude_uncertainty (float): Noise amplitude sigma_u (default: 0.02)
+        amplitude (float): Translation amplitude in the same units as sigma_u (default: 1.0)
         log_scale (bool): Whether to use logarithmic scale (default: True)
         figsize (tuple): Figure size (width, height) (default: (10, 8))
         save_path (str, optional): Path to save the plot. If None, displays the plot
@@ -51,19 +53,16 @@ def plot_frequency_limits(freq_results: Dict[str, Any],
     all_fmin = []
     all_fmax = []
     
-    # remove zeros from max_projections and min_projections
-    max_projections = np.where(max_projections > 0, max_projections, np.nan)
-    min_projections = np.where(min_projections > 0, min_projections, np.nan)
+    if amplitude <= 0:
+        raise ValueError("amplitude must be positive")
+
+    # Absolute apertures. Projections of a few meters or less are ignored.
+    max_projections = np.where(np.abs(max_projections) > 10, np.abs(max_projections), np.nan)
+    min_projections = np.where(np.abs(min_projections) > 10, np.abs(min_projections), np.nan)
     
     for vel in velocity_range:
-        try:
-            fmin = amplitude_uncertainty * vel / max_projections
-        except:
-            fmin = np.nan
-        try:
-            fmax = 0.25 * vel / min_projections
-        except:
-            fmax = np.nan
+        fmin = amplitude_uncertainty * vel / (amplitude * max_projections)
+        fmax = 0.25 * vel / min_projections
         
         # Only add finite values
         valid_fmin = fmin[np.isfinite(fmin) & (fmin > 0)]
@@ -104,7 +103,7 @@ def plot_frequency_limits(freq_results: Dict[str, Any],
     # Plot for each velocity
     for i, vel in enumerate(velocity_range):
         # Calculate frequencies
-        fmin = amplitude_uncertainty * vel / max_projections
+        fmin = amplitude_uncertainty * vel / (amplitude * max_projections)
         fmax = 0.25 * vel / min_projections
         
         # Plot on both subplots with imola colors

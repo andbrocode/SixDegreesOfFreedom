@@ -55,8 +55,16 @@ def get_kde_stats_velocity(velocities, cc_values, plot=False):
         # Create KDE for velocity data
         kde = sts.gaussian_kde(velocities, weights=cc_values, bw_method='scott')
 
-        # Create evaluation points
-        eval_points = np.arange(0, 6000, 100)
+        # Grid over the data, at 1 m/s or finer, and no coarser than the span
+        # allows for 20 000 points. A fixed 0–5900 m/s grid in steps of 100 m/s
+        # both quantizes the peak and clips anything faster.
+        vmin = float(np.min(velocities))
+        vmax = float(np.max(velocities))
+        pad = max(0.05 * (vmax - vmin), 1.0)
+        lo = vmin - pad
+        hi = vmax + pad
+        n_points = int(np.clip(np.ceil(hi - lo) + 1, 200, 20000))
+        eval_points = np.linspace(lo, hi, n_points)
         
         # Evaluate KDE
         kde_values = kde.pdf(eval_points)
@@ -70,7 +78,7 @@ def get_kde_stats_velocity(velocities, cc_values, plot=False):
         half_max = kde_values[max_idx] * 0.5
         valid_points = eval_points[kde_values >= half_max]
 
-        if len(valid_points) > 5:
+        if len(valid_points) >= 2:
             hmhw = (valid_points.max() - valid_points.min()) / 2.0
         else:
             hmhw = np.nan

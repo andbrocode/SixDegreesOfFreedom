@@ -327,7 +327,6 @@ def test_plot_dispersion_traces_requires_frequency_bands():
         plot_dispersion_traces({"wave_type": "love"})
 
 
-@pytest.mark.xfail(strict=True, reason="use_theoretical_baz yields no frequency bands (backazimuth/window count mismatch)")
 def test_compute_dispersion_curve_theoretical_baz_produces_results(dispersion_sd):
     results = dispersion_sd.compute_dispersion_curve(
         wave_type="love",

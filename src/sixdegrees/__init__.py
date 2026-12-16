@@ -15,7 +15,7 @@ from .plots import (
     plot_waveform_cc,
 )
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 __all__ = [
     "sixdegrees",
     "seismicarray",

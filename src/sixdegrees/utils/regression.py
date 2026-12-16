@@ -3,9 +3,8 @@ Utility functions for regression analysis.
 Extracted from sixdegrees.py for independent use.
 """
 import numpy as np
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 from sklearn.linear_model import LinearRegression, RANSACRegressor, TheilSenRegressor
-from scipy import odr
 from scipy.stats import pearsonr
 
 
@@ -27,6 +26,37 @@ def mad(data: np.ndarray, axis: Optional[int] = None) -> np.ndarray:
     """
     median = np.nanmedian(data, axis=axis, keepdims=True) if axis is not None else np.nanmedian(data)
     return np.nanmedian(np.abs(data - median), axis=axis)
+
+
+def _orthogonal_regression(x: np.ndarray, y: np.ndarray,
+                           zero_intercept: bool = True) -> Tuple[float, float]:
+    """
+    Total least squares via SVD. Replaces scipy.odr (deprecated).
+
+    Returns slope and intercept. Intercept is 0 when zero_intercept is True.
+    """
+    x = np.asarray(x, dtype=float).ravel()
+    y = np.asarray(y, dtype=float).ravel()
+    if zero_intercept:
+        # Line through the origin: normal is the last right singular vector of [x y].
+        matrix = np.column_stack((x, y))
+        _, _, vt = np.linalg.svd(matrix, full_matrices=False)
+        normal = vt[-1]
+        if abs(normal[1]) < 1e-15:
+            raise np.linalg.LinAlgError("Orthogonal regression is vertical")
+        slope = float(-normal[0] / normal[1])
+        return slope, 0.0
+
+    x_mean = float(np.mean(x))
+    y_mean = float(np.mean(y))
+    matrix = np.column_stack((x - x_mean, y - y_mean))
+    _, _, vt = np.linalg.svd(matrix, full_matrices=False)
+    normal = vt[-1]
+    if abs(normal[1]) < 1e-15:
+        raise np.linalg.LinAlgError("Orthogonal regression is vertical")
+    slope = float(-normal[0] / normal[1])
+    intercept = float(y_mean - slope * x_mean)
+    return slope, intercept
 
 
 def regression(x_data: np.ndarray, y_data: np.ndarray, method: str = "odr", 
@@ -184,44 +214,12 @@ def regression(x_data: np.ndarray, y_data: np.ndarray, method: str = "odr",
     
     try:
         if method.lower() == "odr":
-            # Orthogonal Distance Regression
-            def linear_func(B, x):
-                if zero_intercept:
-                    return B[0] * x
-                else:
-                    return B[0] * x + B[1]
-            
-            # Create ODR model
-            model = odr.Model(linear_func)
-            
-            # Estimate uncertainties
-            sx = np.std(x_clean) * np.ones_like(x_clean)
-            sy = np.std(y_clean) * np.ones_like(y_clean)
-            
-            # Create ODR data object
-            data = odr.RealData(x_clean, y_clean, sx=sx, sy=sy)
-            
-            # Set initial parameters
-            if zero_intercept:
-                beta0 = [np.mean(y_clean) / np.mean(x_clean)]
-            else:
-                beta0 = [np.mean(y_clean) / np.mean(x_clean), 0.0]
-            
-            # Fit model
-            odr_obj = odr.ODR(data, model, beta0=beta0)
-            output = odr_obj.run()
-            
-            result['slope'] = output.beta[0]
-            if not zero_intercept:
-                result['intercept'] = output.beta[1]
-            
-            # Calculate R-squared
-            if zero_intercept:
-                y_pred = output.beta[0] * x_clean
-            else:
-                y_pred = output.beta[0] * x_clean + output.beta[1]
-            
-            # Calculate R-squared
+            # Orthogonal / total least squares without scipy.odr
+            slope, intercept = _orthogonal_regression(
+                x_clean, y_clean, zero_intercept=zero_intercept
+            )
+            result['slope'] = slope
+            result['intercept'] = intercept
             r, _ = pearsonr(x_clean, y_clean)
             result['r_squared'] = r**2
 

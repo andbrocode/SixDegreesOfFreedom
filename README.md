@@ -229,6 +229,18 @@ See individual workflow README files for detailed usage instructions.
 
 
 
+### Version 1.0.4
+
+Correctness release for backazimuth, velocity, ADR, and supporting utilities. Full notes: [`CHANGELOG.md`](CHANGELOG.md).
+
+- **Love/Rayleigh CCmax**: Rank trial azimuths with a transverse-power-weighted score; store a correlation-scaled value so one `cc_threshold` works for CCmax and CCmid
+- **Translation alignment**: Match translation derivative order to rotation rate before Love/Rayleigh pairing
+- **Orthogonal regression**: Replace deprecated `scipy.odr` with SVD total least squares (`method='odr'` unchanged)
+- **ADR coordinates**: Keep seismogram columns and coordinate rows in the same station order
+- **Filters / windows / KDE / decimation / frequency limits**: Highpass-only and lowpass-only filters, `optimize_parameters` time merging, KDE MAD and wrap fixes, non-integer decimation, corrected array frequency-limit formulas
+
+
+
 ### Version 1.0.3
 
 - **Colormaps**: Integrated [cmcrameri](https://pypi.org/project/cmcrameri/) — sequential plots use `cm.imola`, diverging plots use `cm.vik`

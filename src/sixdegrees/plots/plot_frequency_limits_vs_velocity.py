@@ -17,6 +17,7 @@ def plot_frequency_limits_vs_velocity(
     velocity_max: float = 5000.0,
     velocity_step: float = 50,
     amplitude_uncertainty: float = 0.01,
+    amplitude: float = 1.0,
     figsize: Tuple[float, float] = (10, 5),
     verbose: bool = True,
     save_path: Optional[str] = None
@@ -38,7 +39,9 @@ def plot_frequency_limits_vs_velocity(
     n_velocities : int, optional
         Number of velocities to compute (default: 50)
     amplitude_uncertainty : float, optional
-        Amplitude uncertainty factor (default: 0.01)
+        Noise amplitude sigma_u (default: 0.01)
+    amplitude : float, optional
+        Translation amplitude in the same units as sigma_u (default: 1.0)
     figsize : tuple, optional
         Figure size (width, height) in inches (default: (12, 8))
     verbose : bool, optional
@@ -80,7 +83,8 @@ def plot_frequency_limits_vs_velocity(
     for vel in velocity_range:
         freq_results = array.convert_distances_to_frequencies(
             apparent_velocity=vel,
-            optional_amplitude_uncertainty=amplitude_uncertainty
+            optional_amplitude_uncertainty=amplitude_uncertainty,
+            amplitude=amplitude,
         )
         
         fmin_optimistic_list.append(freq_results['fmin_optimistic'])

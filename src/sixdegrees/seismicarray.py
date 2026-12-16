@@ -23,6 +23,7 @@ from .plots.plot_azimuth_distance_range import plot_azimuth_distance_range
 from .plots.plot_frequency_patterns import plot_frequency_patterns, plot_frequency_patterns_simple
 from .plots.plot_frequency_limits import plot_frequency_limits
 from .plots.plot_array_geometry import plot_array_geometry
+from .plots.plot_array_assessment import plot_array_assessment
 
 
 class seismicarray:
@@ -637,12 +638,22 @@ class seismicarray:
         
 
         stream = stream.merge(fill_value='latest')
-        
-        # drop traces with sampling rate less than 1 Hz
-        for tr in stream:
-            if tr.stats.sampling_rate < 1.0:
-                self._drop_station(tr.stats.station, reason='sampling rate less than 1 Hz', verbose=False)
-                tr.remove()
+
+        # A trace below 1 Hz cannot be decimated onto the array rate. Drop that
+        # station and keep going. Trace has no remove(); calling it aborted
+        # decimation of every remaining station.
+        slow = [tr for tr in stream if tr.stats.sampling_rate < 1.0]
+        dropped = set()
+        for tr in slow:
+            full_station = f"{tr.stats.network}.{tr.stats.station}"
+            if full_station not in dropped and full_station in self.stations:
+                self._drop_station(
+                    full_station,
+                    reason='sampling rate less than 1 Hz',
+                    verbose=verbose,
+                )
+            dropped.add(full_station)
+            stream.remove(tr)
 
         try:
             # Create decimator instance
@@ -662,10 +673,12 @@ class seismicarray:
             # Trim all traces to same number of samples if requested
             if len(self.stream) > 0:
                 self.stream = self._trim_to_same_samples(self.stream, self.tbeg, self.tend, verbose)
-            
+
         except Exception as e:
             if verbose:
                 print(f"Warning: Decimation failed: {str(e)}")
+
+        return self.stream
 
     def _drop_station(self, station: str, reason: str, verbose: bool = False) -> None:
         """
@@ -1184,49 +1197,55 @@ class seismicarray:
             distance = np.sqrt(x**2 + y**2 + z**2)
             self.station_distances[station] = round(distance, 3)
 
-    def _prepare_coordinates_for_adr(self, verbose: bool = False) -> np.ndarray:
+    def _enu_offset(self, station: str) -> List[float]:
         """
-        Prepare station coordinates in the format required for ADR computation.
-        Converts to local cartesian coordinates relative to reference station.
-        
-        Returns:
-            np.ndarray: Array of shape (n_stations, 3) with [x, y, z] coordinates in meters
+        East, north, up offset of one station from the reference, in meters.
+
+        x1 is east, x2 is north, x3 is up, matching ObsPy array_rotation_strain.
         """
         if not self.station_coordinates:
             raise ValueError("Station coordinates not available")
-            
+        if station not in self.station_coordinates:
+            raise ValueError(f"Coordinates not available for {station}")
+
         ref_coords = self.station_coordinates[self.reference_station]
-        ref_lat = ref_coords['latitude']
-        ref_lon = ref_coords['longitude']
-        ref_elev = ref_coords['elevation']
-        
+        coords = self.station_coordinates[station]
+        lon, lat = util_geo_km(
+            ref_coords['longitude'],
+            ref_coords['latitude'],
+            coords['longitude'],
+            coords['latitude']
+        )
+        return [
+            lon * 1000,
+            lat * 1000,
+            coords['elevation'] - ref_coords['elevation'],
+        ]
+
+    def _prepare_coordinates_for_adr(self, stations: Optional[List[str]] = None,
+                                     verbose: bool = False) -> np.ndarray:
+        """
+        Prepare station coordinates in the format required for ADR computation.
+        Converts to local cartesian coordinates relative to reference station.
+
+        Args:
+            stations: Stations to convert, in the order of the seismogram columns.
+                      Defaults to every station that is not in failed_stations.
+            verbose: Print the offsets.
+
+        Returns:
+            np.ndarray: Array of shape (n_stations, 3) with [east, north, up] in meters
+        """
+        if stations is None:
+            stations = [sta for sta in self.stations if sta not in self.failed_stations]
+
         coordinates = []
-        
-        # Process stations in the same order as data arrays
-        for station in self.stations:
-            if station in self.failed_stations:
-                continue
-                
-            coords = self.station_coordinates[station]
-            
-            # Convert to local coordinate system
-            lon, lat = util_geo_km(
-                ref_lon, 
-                ref_lat,
-                coords['longitude'],
-                coords['latitude']
-            )
-            
-            # Convert to meters and get relative elevation
-            x = lon * 1000  # E-W distance in meters
-            y = lat * 1000  # N-S distance in meters
-            z = coords['elevation'] - ref_elev  # Vertical distance in meters
-            
+        for station in stations:
+            x, y, z = self._enu_offset(station)
             coordinates.append([x, y, z])
-            
             if verbose:
                 print(f" -> {station} coordinates [m]: E={x:.1f}, N={y:.1f}, Z={z:.1f}")
-                
+
         return np.array(coordinates, dtype=np.float64)
 
     def compute_adr(self, stream: Optional[Stream] = None, output: bool = False, verbose: bool = False) -> Stream:
@@ -1250,10 +1269,15 @@ class seismicarray:
         if verbose:
             print("\nPreparing data for ADR computation:")
 
-        # Prepare data arrays for each component
+        # Prepare data arrays and coordinates for the same stations, in the same order.
+        # ObsPy pairs seismogram column k with coordinate row k.
         tsz, tsn, tse = [], [], []
+        coordinates = []
         ref_stream = None
         valid_stations = []
+
+        if verbose:
+            print("\nPreparing station coordinates:")
 
         for station in self.stations:
             if station in self.failed_stations:
@@ -1279,10 +1303,13 @@ class seismicarray:
             tsz.append(z_comp.data)
             tsn.append(n_comp.data)
             tse.append(e_comp.data)
+            x, y, z = self._enu_offset(station)
+            coordinates.append([x, y, z])
             valid_stations.append(station)
             
             if verbose:
                 print(f" -> added {station} components to arrays")
+                print(f" -> {station} coordinates [m]: E={x:.1f}, N={y:.1f}, Z={z:.1f}")
 
         if ref_stream is None:
             raise ValueError("Reference station data not found in stream")
@@ -1291,11 +1318,12 @@ class seismicarray:
         tse = np.array(tse, dtype=np.float64)
         tsn = np.array(tsn, dtype=np.float64)
         tsz = np.array(tsz, dtype=np.float64)
-        
-        # Get coordinates in correct format
-        if verbose:
-            print("\nPreparing station coordinates:")
-        coordinates = self._prepare_coordinates_for_adr(verbose)
+        coordinates = np.array(coordinates, dtype=np.float64)
+
+        if coordinates.shape[0] != len(valid_stations):
+            raise RuntimeError(
+                "ADR coordinate rows do not match the stations used in the seismograms"
+            )
 
         # Compute ADR
         try:
@@ -1608,9 +1636,9 @@ class seismicarray:
                 projections_abs.append(abs(projection))
             
             if projections:
-                # min_projections.append(min(projections))
+                # Distances are absolute projections onto the azimuth.
                 min_projections.append(min(projections_abs))
-                max_projections.append(max(projections))
+                max_projections.append(max(projections_abs))
             else:
                 min_projections.append(np.nan)
                 max_projections.append(np.nan)
@@ -1644,69 +1672,65 @@ class seismicarray:
         return results
     
     def convert_distances_to_frequencies(self, apparent_velocity: float, 
-                                       optional_amplitude_uncertainty: float = 1e-7) -> Dict:
+                                       optional_amplitude_uncertainty: float = 1e-7,
+                                       amplitude: float = 1.0) -> Dict:
         """
-        Convert azimuthal distances to frequency bounds using the formulas:
-        fmin = optional_amplitude_uncertainty * apparent_velocity / distance_max
-        fmax = 0.25 * apparent_velocity / distance_min
-        
+        Convert azimuthal distances to frequency bounds.
+
+        d_min and d_max are the minimum and maximum absolute projections onto
+        each azimuth, ignoring projections of 10 m or less.
+
+            fmin = sigma_u * apparent_velocity / (amplitude * d_max)
+            fmax = 0.25 * apparent_velocity / d_min
+
         Args:
             apparent_velocity (float): Apparent velocity in m/s
-            optional_amplitude_uncertainty (float): Amplitude uncertainty (default: 1e-7)
+            optional_amplitude_uncertainty (float): Noise amplitude sigma_u,
+                in the same units as amplitude (default: 1e-7)
+            amplitude (float): Translation amplitude A in the same units as
+                sigma_u. Defaults to 1. Pass the measured signal amplitude so
+                fmin is a noise-to-signal limit rather than sigma_u * v / d_max.
             
         Returns:
             Dict: Dictionary containing azimuth angles, min/max frequencies, and parameters
             
         Raises:
-            ValueError: If azimuthal distances are not available
+            ValueError: If azimuthal distances are not available, or amplitude is not positive
         """
         if self.azimuthal_distances['azimuth_angles'] is None:
             raise ValueError("Azimuthal distances not available. Run compute_azimuth_distance_range first.")
+        if amplitude <= 0:
+            raise ValueError("amplitude must be positive and in the same units as optional_amplitude_uncertainty")
         
         # Get stored data
         azimuth_angles = self.azimuthal_distances['azimuth_angles']
-        min_projections = self.azimuthal_distances['min_projections']
-        max_projections = self.azimuthal_distances['max_projections']
-        
-        # Print formulas as LaTeX
-        # print("\\textbf{Frequency Calculation Formulas:}")
-        # print("\\begin{align}")
-        # print(f"f_{{min}} &= \\sigma_u \\cdot \\frac{{v_{{app}}}}{{d_{{max}}}} = {optional_amplitude_uncertainty:.2e} \\cdot \\frac{{{apparent_velocity:.0f}}}{{d_{{max}}}} \\\\")
-        # print(f"f_{{max}} &= 0.25 \\cdot \\frac{{v_{{app}}}}{{d_{{min}}}} = 0.25 \\cdot \\frac{{{apparent_velocity:.0f}}}{{d_{{min}}}}")
-        # print("\\end{align}")
-        # print("\\textbf{Where:}")
-        # print("\\begin{itemize}")
-        # print(f"\\item $\\sigma_u$ = amplitude uncertainty = {optional_amplitude_uncertainty:.2e}")
-        # print(f"\\item $v_{{app}}$ = apparent velocity = {apparent_velocity:.0f} m/s")
-        # print("\\item $d_{{max}}$ = maximum projection distance per azimuth")
-        # print("\\item $d_{{min}}$ = minimum projection distance per azimuth")
-        # print("\\end{itemize}")
-        # print()
-        
-        # filter projections with threshold to avoid division issues
-        min_projections = np.where(min_projections > 10, min_projections, np.nan)
+        min_projections = np.abs(self.azimuthal_distances['min_projections'])
+        max_projections = np.abs(self.azimuthal_distances['max_projections'])
 
+        # Ignore apertures of a few meters or less.
+        min_aperture_m = 10.0
+        d_min = np.where(min_projections > min_aperture_m, min_projections, np.nan)
+        d_max = np.where(max_projections > min_aperture_m, max_projections, np.nan)
 
-        # Calculate frequencies
-        # fmin = optional_amplitude_uncertainty * apparent_velocity / distance_max
-        fmin = optional_amplitude_uncertainty * apparent_velocity / max_projections
-        
-        # fmax = 0.25 * apparent_velocity / distance_min
-        fmax = 0.25 * apparent_velocity / max_projections
+        # fmin = sigma_u * v / (A * d_max); fmax = 0.25 * v / d_min
+        fmin = optional_amplitude_uncertainty * apparent_velocity / (amplitude * d_max)
+        fmax = 0.25 * apparent_velocity / d_min
         
         # Handle NaN and inf values (where no stations were found or division by zero)
         fmin = np.where(np.isnan(fmin) | np.isinf(fmin), np.nan, fmin)
         fmax = np.where(np.isnan(fmax) | np.isinf(fmax), np.nan, fmax)
+        min_projections = d_min
+        max_projections = d_max
     
         
-        if len(fmin) > 0 and len(fmax) > 0:
+        if np.any(np.isfinite(fmin)) and np.any(np.isfinite(fmax)):
             # Optimistic: maximum range for all azimuths (best case scenario)
-            fmin_optimistic = np.round(np.min(fmin), 5)  # Lowest minimum frequency across all azimuths
-            fmax_optimistic = np.round(np.max(fmax), 5)  # Highest maximum frequency across all azimuths
+            fmin_optimistic = np.round(np.nanmin(fmin), 5)  # Lowest minimum frequency across all azimuths
+            fmax_optimistic = np.round(np.nanmax(fmax), 5)  # Highest maximum frequency across all azimuths
             
             # Conservative: minimum range for all azimuths (worst case scenario)
-            fmin_conservative = np.round(np.max(fmin), 5)  # Highest minimum frequency across all azimuths
-            fmax_conservative = np.round(np.min(fmax), 5)  # Lowest maximum frequency across all azimuths
+            fmin_conservative = np.round(np.nanmax(fmin), 5)  # Highest minimum frequency across all azimuths
+            fmax_conservative = np.round(np.nanmin(fmax), 5)  # Lowest maximum frequency across all azimuths
         else:
             # If no finite values, set to NaN
             fmin_optimistic = np.nan
@@ -1725,6 +1749,7 @@ class seismicarray:
             'fmax_conservative': fmax_conservative,
             'apparent_velocity': apparent_velocity,
             'amplitude_uncertainty': optional_amplitude_uncertainty,
+            'amplitude': amplitude,
             'min_projections': min_projections,
             'max_projections': max_projections
         }
@@ -1733,6 +1758,7 @@ class seismicarray:
     
     def plot_frequency_patterns(self, velocity_range: List[float], 
                               optional_amplitude_uncertainty: float = 1e-7,
+                              amplitude: float = 1.0,
                               log_scale: bool = False,
                               save_path: Optional[str] = None) -> None:
         """
@@ -1742,7 +1768,8 @@ class seismicarray:
         
         Args:
             velocity_range (List[float]): List of apparent velocities in m/s
-            optional_amplitude_uncertainty (float): Amplitude uncertainty (default: 1e-7)
+            optional_amplitude_uncertainty (float): Noise amplitude sigma_u (default: 1e-7)
+            amplitude (float): Translation amplitude in the same units as sigma_u (default: 1.0)
             log_scale (bool): Whether to use logarithmic scale for frequency axis (default: False)
             save_path (str, optional): Path to save the plot. If None, displays the plot
             
@@ -1759,11 +1786,12 @@ class seismicarray:
         
         # Call the plotting function
         plot_frequency_patterns(azimuth_angles, min_projections, max_projections, 
-                               velocity_range, optional_amplitude_uncertainty, 
-                               log_scale, save_path)
+                               velocity_range, optional_amplitude_uncertainty,
+                               amplitude, log_scale, save_path)
     
     def plot_frequency_limits(self, velocity_range: Optional[List[float]] = None,
                             amplitude_uncertainty: float = 0.02,
+                            amplitude: float = 1.0,
                             log_scale: bool = True,
                             figsize: tuple = (10, 8),
                             save_path: Optional[str] = None) -> None:
@@ -1773,7 +1801,8 @@ class seismicarray:
         Args:
             velocity_range (List[float], optional): List of velocities in m/s. 
                                                   If None, uses [1000, 2000, 3000, 4000]
-            amplitude_uncertainty (float): Amplitude uncertainty factor (default: 0.02)
+            amplitude_uncertainty (float): Noise amplitude sigma_u (default: 0.02)
+            amplitude (float): Translation amplitude in the same units as sigma_u (default: 1.0)
             log_scale (bool): Whether to use logarithmic scale (default: True)
             figsize (tuple): Figure size (width, height) (default: (10, 8))
             save_path (str, optional): Path to save the plot. If None, displays the plot
@@ -1797,8 +1826,8 @@ class seismicarray:
         }
         
         # Call the plotting function
-        plot_frequency_limits(freq_results, velocity_range, amplitude_uncertainty, 
-                            log_scale, figsize, save_path)
+        plot_frequency_limits(freq_results, velocity_range, amplitude_uncertainty,
+                            amplitude, log_scale, figsize, save_path)
 
     def drop_stations_by_distance(self, min_distance: Optional[float] = None, 
                                 max_distance: Optional[float] = None, 
@@ -1865,6 +1894,43 @@ class seismicarray:
             print(f"  -> Remaining: {len(self.stations)} stations")
             if dropped_stations:
                 print(f"  -> Dropped stations: {dropped_stations}")
+
+    def plot_array_assessment(
+        self,
+        velocity: float,
+        amplitude_calibration: float = 0.03,
+        wavelength_optimistic: float = 0.25,
+        wavelength_conservative: float = 0.1,
+        array_response_polar: bool = True,
+        save_path: Optional[str] = None,
+    ):
+        """Plot how this array limits array-derived rotations.
+
+        ``velocity`` is the apparent velocity in m/s. ``amplitude_calibration``
+        is the relative amplitude error that sets the lower frequency.
+        The optimistic upper bound keeps the longest baseline within 0.25
+        wavelengths, and the conservative bound keeps it within 0.1 wavelengths.
+
+        Raises
+        ------
+        ValueError
+            If station coordinates have not been loaded.
+        """
+        if not getattr(self, 'station_coordinates', None):
+            raise ValueError(
+                'No station coordinates available. Run get_station_inventories first.'
+            )
+        return plot_array_assessment(
+            self.station_coordinates,
+            self.reference_station,
+            velocity,
+            failed_stations=getattr(self, 'failed_stations', None),
+            amplitude_calibration=amplitude_calibration,
+            wavelength_optimistic=wavelength_optimistic,
+            wavelength_conservative=wavelength_conservative,
+            array_response_polar=array_response_polar,
+            save_path=save_path,
+        )
 
     def get_dropped_stations_info(self) -> Dict:
         """

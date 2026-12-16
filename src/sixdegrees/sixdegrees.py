@@ -35,6 +35,30 @@ from tqdm import tqdm
 from scipy.signal import hilbert
 
 
+def correlation_scaled_score(raw_cc, transverse_fraction):
+    """Put the CCmax search score on the correlation scale.
+
+    Azimuths are ranked by ``score = raw_cc * transverse_fraction``.
+    The transverse fraction is at most 1, so the product lies below the
+    correlation and a cutoff on the product is not a correlation cutoff.
+
+    The scaled value is ``sign(raw_cc) * min(|raw_cc|, transverse_fraction)``.
+    It equals ``raw_cc`` when the motion is at least as transverse as it is
+    correlated. One ``cc_threshold`` then means the same thing for CCmax and
+    CCmid: the correlation and the transverse fraction are both at least that
+    value. CCmid zero-crossings stay on the raw correlation.
+    """
+    raw = float(raw_cc)
+    weight = float(transverse_fraction)
+    if not np.isfinite(raw) or not np.isfinite(weight):
+        return np.nan
+    weight = min(max(weight, 0.0), 1.0)
+    magnitude = min(abs(raw), weight)
+    if magnitude == 0.0:
+        return 0.0
+    return float(np.copysign(magnitude, raw))
+
+
 class sixdegrees():
 
     def __init__(self, conf: Dict={}):
@@ -365,6 +389,7 @@ class sixdegrees():
             
             if len(catalog) == 0:
                 print(f"No events found in {self.base_catalog} catalog for given time.")
+                self.event_info = {}
                 return {}
                 
             # Get closest event in time
@@ -412,21 +437,9 @@ class sixdegrees():
             print(f"Error getting event information from {self.base_catalog}:")
             if self.verbose:
                 print(e)
-
-            # prepare dummy event info
-            self.event_info = {
-                'origin_time': t0,
-                'latitude': 0,
-                'longitude': 0,
-                'depth_km': 0,
-                'magnitude': 0,
-                'backazimuth': 0,
-                'distance_km': 0,
-                'distance_deg': 0,
-                'azimuth': 0,
-            }
-            print(f"No event found in {self.base_catalog} catalog for given time. Using dummy event info.")
-            return self.event_info
+            print(f"No event found in {self.base_catalog} catalog for given time.")
+            self.event_info = {}
+            return {}
 
     def get_theoretical_arrival(self, phase: str='P') -> float:
         """
@@ -663,7 +676,9 @@ class sixdegrees():
 
         # Get components
         rot = self.get_stream("rotation", raw=raw).copy()
-        tra = self.get_stream("translation", raw=raw).copy()
+        tra = self._align_translation(
+            rot, self.get_stream("translation", raw=raw).copy(), baz=baz
+        )
         
         # rotate components
         rot_r, rot_t = rotate_ne_rt(
@@ -703,33 +718,27 @@ class sixdegrees():
         lag_time_z = lag_samples_z / self.get_stream("rotation")[0].stats.sampling_rate
 
         print(f"ROT-Z & ACC-T:  cc_zero: {cc0_max_z:.2f}, lag_time: {lag_time_z} s, lag_samples: {lag_samples_z}, cc_max: {cc_max_z:.2f}")
-       
-        # shift rotataion waveforms
-        if correct_traces:
-            for tr in rot:
-                if tr.stats.channel.endswith("Z"):
-                    print(f" -> shifting rotation Z waveform by {lag_time_z} seconds")
-                    # tr.data = roll(tr.data, lag_samples)
-                    tr.stats.starttime = tr.stats.starttime + lag_time_z
-            
-                if tr.stats.channel.endswith("N") or tr.stats.channel.endswith("E"):
-                    print(f" -> shifting rotation {tr.stats.channel[-1]} waveform by {lag_time_h} seconds")
-                    # tr.data = roll(tr.data, lag_samples)
-                    tr.stats.starttime = tr.stats.starttime + lag_time_h
 
-        # shift rotataion waveforms for raw stream
+        # One clock for the whole rotation vector. Prefer the pair that is already
+        # more in phase at zero lag; the lagged peak alone can be ~1 for both.
+        if abs(cc0_max_h) >= abs(cc0_max_z):
+            lag_samples = lag_samples_h
+            lag_time = lag_time_h
+            cc_max = cc_max_h
+        else:
+            lag_samples = lag_samples_z
+            lag_time = lag_time_z
+            cc_max = cc_max_z
+
+        if correct_traces:
+            print(f" -> shifting all rotation components by {lag_time} seconds")
+            for tr in rot:
+                tr.stats.starttime = tr.stats.starttime + lag_time
+
         rot_raw = self.get_stream("rotation", raw=True).copy()
         if correct_traces:
             for tr in rot_raw:
-                if tr.stats.channel.endswith("Z"):
-                    print(f" -> shifting rotation Z waveform by {lag_time_z} seconds")
-                    # tr.data = roll(tr.data, lag_samples)
-                    tr.stats.starttime = tr.stats.starttime + lag_time_z
-            
-                if tr.stats.channel.endswith("N") or tr.stats.channel.endswith("E"):
-                    print(f" -> shifting rotation {tr.stats.channel[-1]} waveform by {lag_time_h} seconds")
-                    # tr.data = roll(tr.data, lag_samples)
-                    tr.stats.starttime = tr.stats.starttime + lag_time_h
+                tr.stats.starttime = tr.stats.starttime + lag_time
               
         # update and trim raw stream
         if correct_traces:
@@ -746,6 +755,12 @@ class sixdegrees():
             self.st.trim(self.tbeg, self.tend)
             # avoid overlaps
             self.st = self.st.merge(method=1)
+
+        return {
+            'lag_samples': int(lag_samples),
+            'lag_time': float(lag_time),
+            'cc_max': float(cc_max),
+        }
 
     def write_to_sds(self, stream, sds_path: str, format: str="MSEED") -> None:
         """
@@ -1265,9 +1280,11 @@ class sixdegrees():
         if fmin is not None and fmax is not None:
             self.st = self.st.filter("bandpass", freqmin=fmin, freqmax=fmax, corners=4, zerophase=True) 
         elif fmin is not None:
-            self.st = self.st.filter("lowpass", freq=fmin, corners=4, zerophase=True)
+            # Keep energy above fmin.
+            self.st = self.st.filter("highpass", freq=fmin, corners=4, zerophase=True)
         elif fmax is not None:
-            self.st = self.st.filter("highpass", freq=fmax, corners=4, zerophase=True)
+            # Keep energy below fmax.
+            self.st = self.st.filter("lowpass", freq=fmax, corners=4, zerophase=True)
 
         # return stream if output is True
         if output:
@@ -1655,11 +1672,6 @@ class sixdegrees():
             acc_n = acc_filt.select(channel='*N')[0].data
             acc_e = acc_filt.select(channel='*E')[0].data
             
-            # Pre-compute sin and cos for rotations
-            baz_rad = np.radians(baz_values)
-            cos_baz = np.cos(baz_rad)
-            sin_baz = np.sin(baz_rad)
-            
             times = np.zeros(n_windows)
             baz_optimal = np.zeros(n_windows)
             cc_optimal = np.zeros(n_windows)
@@ -1668,37 +1680,54 @@ class sixdegrees():
             for win_idx in range(n_windows):
                 i1 = win_idx * step
                 i2 = i1 + win_samples
-                times[win_idx] = rot_z[i1:i2].mean()  # Approximate time
+                times[win_idx] = (i1 + win_samples / 2) / df
                 
                 # Extract window data
                 win_rot_n = rot_n[i1:i2]
                 win_rot_e = rot_e[i1:i2]
                 win_acc_n = acc_n[i1:i2]
                 win_acc_e = acc_e[i1:i2]
+                rot_z_win = rot_z[i1:i2]
+                acc_z_win = acc_z[i1:i2]
                 
-                # Vectorized rotation for all backazimuths
-                rot_r = win_rot_n[:, np.newaxis] * cos_baz + win_rot_e[:, np.newaxis] * sin_baz
-                rot_t = -win_rot_n[:, np.newaxis] * sin_baz + win_rot_e[:, np.newaxis] * cos_baz
-                acc_r = win_acc_n[:, np.newaxis] * cos_baz + win_acc_e[:, np.newaxis] * sin_baz
-                acc_t = -win_acc_n[:, np.newaxis] * sin_baz + win_acc_e[:, np.newaxis] * cos_baz
-                
-                # Compute correlations for all backazimuths at once
+                # Same NE->RT convention as the velocity step (ObsPy rotate_ne_rt).
+                # Rank by CC × transverse-power. Store the correlation-scaled
+                # score so cc_threshold matches the CCmid correlation cutoff.
+                raw_cc = np.empty(len(baz_values))
+                scores = np.empty(len(baz_values))
+                weights = np.empty(len(baz_values))
                 if wave_type.lower() == 'love':
-                    signal1 = rot_z[i1:i2]
-                    signal2 = acc_t
+                    for baz_idx, baz in enumerate(baz_values):
+                        acc_r, acc_t = rotate_ne_rt(win_acc_n, win_acc_e, float(baz))
+                        cc = xcorr_max(correlate(rot_z_win, acc_t, 0))[1]
+                        power_r = float(np.dot(acc_r, acc_r))
+                        power_t = float(np.dot(acc_t, acc_t))
+                        denom = power_r + power_t
+                        weight = power_t / denom if denom > 0.0 else 0.0
+                        raw_cc[baz_idx] = cc
+                        weights[baz_idx] = weight
+                        scores[baz_idx] = cc * weight
                 elif wave_type.lower() == 'rayleigh':
-                    signal1 = rot_t
-                    signal2 = acc_z[i1:i2, np.newaxis]
+                    for baz_idx, baz in enumerate(baz_values):
+                        rot_r, rot_t = rotate_ne_rt(win_rot_n, win_rot_e, float(baz))
+                        cc = xcorr_max(correlate(rot_t, acc_z_win, 0))[1]
+                        power_r = float(np.dot(rot_r, rot_r))
+                        power_t = float(np.dot(rot_t, rot_t))
+                        denom = power_r + power_t
+                        weight = power_t / denom if denom > 0.0 else 0.0
+                        raw_cc[baz_idx] = cc
+                        weights[baz_idx] = weight
+                        scores[baz_idx] = cc * weight
                 else:
                     raise ValueError(f"Invalid wave type: {wave_type}. Use 'love' or 'rayleigh'")
                 
-                # Vectorized correlation computation
-                cc_values = np.array([xcorr_max(correlate(signal1, sig2, 0))[1] for sig2 in signal2.T])
-                cc_matrix[win_idx] = cc_values
+                cc_matrix[win_idx] = raw_cc
                 
-                max_idx = np.argmax(cc_values)
+                max_idx = np.argmax(scores)
                 baz_optimal[win_idx] = baz_values[max_idx]
-                cc_optimal[win_idx] = cc_values[max_idx]
+                cc_optimal[win_idx] = correlation_scaled_score(
+                    raw_cc[max_idx], weights[max_idx]
+                )
             
             return {
                 'frequency': {'min': fl, 'max': fu, 'center': fc},
@@ -1723,7 +1752,7 @@ class sixdegrees():
         
         # Get streams and sampling rate
         rot = self.get_stream("rotation", raw=True)
-        acc = self.get_stream("translation", raw=True)
+        acc = self._align_translation(rot, self.get_stream("translation", raw=True))
         df = self.sampling_rate
         n_samples = len(rot[0].data)
         
@@ -1750,50 +1779,61 @@ class sixdegrees():
         if not results_by_freq:
             raise ValueError("No valid windows found for any frequency band")
 
-        # Find optimal frequency band for each time window
-        n_total_windows = max(len(r['times']) for r in results_by_freq)
-        final_times = np.zeros(n_total_windows)
-        final_baz = np.zeros(n_total_windows)
-        final_fmin = np.zeros(n_total_windows)
-        final_fmax = np.zeros(n_total_windows)
-        final_fcenter = np.zeros(n_total_windows)
-        final_cc = np.zeros(n_total_windows)
-        final_velocities = np.zeros(n_total_windows)
-        
-        # Vectorized optimal parameter selection
-        for win_idx in range(n_total_windows):
-            cc_values = np.array([
-                r['cc_optimal'][win_idx] if win_idx < len(r['cc_optimal']) else -1
-                for r in results_by_freq
-            ])
-            best_freq_idx = np.argmax(cc_values)
-            best_result = results_by_freq[best_freq_idx]
-            
-            if win_idx < len(best_result['times']):
-                final_times[win_idx] = best_result['times'][win_idx]
-                final_baz[win_idx] = best_result['backazimuth'][win_idx]
-                final_fmin[win_idx] = best_result['frequency']['min']
-                final_fmax[win_idx] = best_result['frequency']['max']
-                final_fcenter[win_idx] = best_result['frequency']['center']
-                final_cc[win_idx] = best_result['cc_optimal'][win_idx]
-        
-        # Compute velocities using optimal parameters (in parallel)
+        # Each frequency band has its own window length, so the same index is
+        # not the same clock time. Collect every window, keep the strongest CC
+        # among near-coincident times, then sort so the timeline is monotonic.
+        records = []
+        for band in results_by_freq:
+            for win_idx, (t_center, baz_opt, cc_opt) in enumerate(zip(
+                band['times'], band['backazimuth'], band['cc_optimal']
+            )):
+                i1 = win_idx * band['step']
+                i2 = i1 + band['window_samples']
+                if i2 > n_samples:
+                    continue
+                records.append({
+                    'time': float(t_center),
+                    'baz': float(baz_opt),
+                    'cc': float(cc_opt),
+                    'fmin': float(band['frequency']['min']),
+                    'fmax': float(band['frequency']['max']),
+                    'fcenter': float(band['frequency']['center']),
+                    'i1': int(i1),
+                    'i2': int(i2),
+                })
+
+        if not records:
+            raise ValueError("No valid windows found for any frequency band")
+
+        records.sort(key=lambda rec: (rec['time'], -rec['cc']))
+        # Collapse windows closer than half the shortest band window.
+        min_dt = 0.5 * min(band['window_samples'] for band in results_by_freq) / df
+        merged = [records[0]]
+        for rec in records[1:]:
+            if abs(rec['time'] - merged[-1]['time']) < min_dt:
+                if rec['cc'] > merged[-1]['cc']:
+                    merged[-1] = rec
+            else:
+                merged.append(rec)
+
+        final_times = np.array([rec['time'] for rec in merged], dtype=float)
+        final_baz = np.array([rec['baz'] for rec in merged], dtype=float)
+        final_fmin = np.array([rec['fmin'] for rec in merged], dtype=float)
+        final_fmax = np.array([rec['fmax'] for rec in merged], dtype=float)
+        final_fcenter = np.array([rec['fcenter'] for rec in merged], dtype=float)
+        final_cc = np.array([rec['cc'] for rec in merged], dtype=float)
+        final_i1 = np.array([rec['i1'] for rec in merged], dtype=int)
+        final_i2 = np.array([rec['i2'] for rec in merged], dtype=int)
+
         def compute_velocity_for_window(win_idx):
-            if win_idx >= n_total_windows:
+            i1 = int(final_i1[win_idx])
+            i2 = int(final_i2[win_idx])
+            if i2 > n_samples or i2 <= i1:
                 return np.nan
-                
-            # Filter with optimal parameters
+
             rot_opt = filter_stream(rot, final_fmin[win_idx], final_fmax[win_idx])
             acc_opt = filter_stream(acc, final_fmin[win_idx], final_fmax[win_idx])
-            
-            win_samples = int(max(twin_min, 1/final_fcenter[win_idx]) * df)
-            step = int(win_samples * (1 - overlap))
-            i1 = win_idx * step
-            i2 = i1 + win_samples
-            
-            if i2 > n_samples:
-                return np.nan
-            
+
             rot_r, rot_t = rotate_ne_rt(
                 rot_opt.select(channel='*N')[0].data[i1:i2],
                 rot_opt.select(channel='*E')[0].data[i1:i2],
@@ -1804,25 +1844,27 @@ class sixdegrees():
                 acc_opt.select(channel='*E')[0].data[i1:i2],
                 final_baz[win_idx]
             )
-            
+
             if wave_type.lower() == 'love':
-                vel_result = self.compute_odr(
-                    x_array=rot_opt.select(channel='*Z')[0].data[i1:i2],
-                    y_array=0.5*acc_t,
+                vel_result = self.regression(
+                    rot_opt.select(channel='*Z')[0].data[i1:i2],
+                    0.5*acc_t,
                     zero_intercept=True
                 )
-            else:  # rayleigh
-                vel_result = self.compute_odr(
-                    x_array=rot_t,
-                    y_array=acc_opt.select(channel='*Z')[0].data[i1:i2],
+            else:
+                vel_result = self.regression(
+                    rot_t,
+                    acc_opt.select(channel='*Z')[0].data[i1:i2],
                     zero_intercept=True
                 )
-            
+
             return vel_result['slope']
-        
+
         with ThreadPoolExecutor() as executor:
-            final_velocities = np.array(list(executor.map(compute_velocity_for_window, range(n_total_windows))))
-        
+            final_velocities = np.array(
+                list(executor.map(compute_velocity_for_window, range(len(merged))))
+            )
+
         return {
             'times': final_times,
             'backazimuth': {
@@ -1877,144 +1919,14 @@ class sixdegrees():
             - r_squared: R-squared value
             - method: Method used
         """
-        import numpy as np
-        from sklearn.linear_model import LinearRegression, RANSACRegressor, TheilSenRegressor
-        from scipy import odr
-        from scipy.stats import pearsonr
-        
-        # Validate inputs
-        if len(x_data) != len(y_data):
-            raise ValueError("x_data and y_data must have the same length")
-        
-        if len(x_data) < 2:
-            raise ValueError("Need at least 2 data points for regression")
-        
-        # Remove NaN values
-        valid_mask = ~(np.isnan(x_data) | np.isnan(y_data))
-        x_clean = x_data[valid_mask]
-        y_clean = y_data[valid_mask]
-        
-        if len(x_clean) < 2:
-            raise ValueError("Not enough valid data points after removing NaN values")
-        
-        # Reshape for sklearn compatibility
-        X = x_clean.reshape(-1, 1)
-        y = y_clean
-        
-        # Initialize results
-        result = {
-            'slope': np.nan,
-            'intercept': 0.0 if zero_intercept else np.nan,
-            'r_squared': np.nan,
-            'method': method.lower()
-        }
-        
-        try:
-            if method.lower() == "odr":
-                # Orthogonal Distance Regression
-                def linear_func(B, x):
-                    if zero_intercept:
-                        return B[0] * x
-                    else:
-                        return B[0] * x + B[1]
-                
-                # Create ODR model
-                model = odr.Model(linear_func)
-                
-                # Estimate uncertainties
-                sx = np.std(x_clean) * np.ones_like(x_clean)
-                sy = np.std(y_clean) * np.ones_like(y_clean)
-                
-                # Create ODR data object
-                data = odr.RealData(x_clean, y_clean, sx=sx, sy=sy)
-                
-                # Set initial parameters
-                if zero_intercept:
-                    beta0 = [np.mean(y_clean) / np.mean(x_clean)]
-                else:
-                    beta0 = [np.mean(y_clean) / np.mean(x_clean), 0.0]
-                
-                # Fit model
-                odr_obj = odr.ODR(data, model, beta0=beta0)
-                output = odr_obj.run()
-                
-                result['slope'] = output.beta[0]
-                if not zero_intercept:
-                    result['intercept'] = output.beta[1]
-                
-                # Calculate R-squared
-                if zero_intercept:
-                    y_pred = output.beta[0] * x_clean
-                else:
-                    y_pred = output.beta[0] * x_clean + output.beta[1]
-                
-                # Calculate R-squared
-                r, _ = pearsonr(x_clean, y_clean)
-                result['r_squared'] = r**2
+        from sixdegrees.utils.regression import regression as _regression
 
-                if verbose:
-                    print(f"ODR Results: slope={result['slope']:.6f}, R²={result['r_squared']:.4f}")
-            
-            elif method.lower() == "ransac":
-                # RANSAC regression
-                try:
-                    model = RANSACRegressor(
-                        estimator=LinearRegression(fit_intercept=not zero_intercept),
-                        random_state=42,
-                        max_trials=1000
-                    ).fit(X, y)
-                except TypeError:
-                    # Fallback for older sklearn versions
-                    model = RANSACRegressor(
-                        base_estimator=LinearRegression(fit_intercept=not zero_intercept),
-                        random_state=42,
-                        max_trials=1000
-                    ).fit(X, y)
-                
-                result['slope'] = model.estimator_.coef_[0]
-                if not zero_intercept:
-                    result['intercept'] = model.estimator_.intercept_
-                result['r_squared'] = model.score(X, y)
-                
-                if verbose:
-                    print(f"RANSAC Results: slope={result['slope']:.6f}, R²={result['r_squared']:.4f}")
-            
-            elif method.lower() == "theilsen":
-                # Theil-Sen regression
-                model = TheilSenRegressor(fit_intercept=not zero_intercept, random_state=42).fit(X, y)
-                
-                result['slope'] = model.coef_[0]
-                if not zero_intercept:
-                    result['intercept'] = model.intercept_
-                result['r_squared'] = model.score(X, y)
-                
-                if verbose:
-                    print(f"Theil-Sen Results: slope={result['slope']:.6f}, R²={result['r_squared']:.4f}")
-            
-            elif method.lower() == "ols":
-                # Ordinary Least Squares
-                model = LinearRegression(fit_intercept=not zero_intercept).fit(X, y)
-                
-                result['slope'] = model.coef_[0]
-                if not zero_intercept:
-                    result['intercept'] = model.intercept_
-                result['r_squared'] = model.score(X, y)
-                
-                if verbose:
-                    print(f"OLS Results: slope={result['slope']:.6f}, R²={result['r_squared']:.4f}")
-            
-            else:
-                raise ValueError(f"Invalid method: {method}. Use 'odr', 'ransac', 'theilsen', or 'ols'")
-        
-        except Exception as e:
-            if verbose:
-                print(f"Regression failed: {str(e)}")
-            # Return NaN values if regression fails
-            result['slope'] = np.nan
-            result['intercept'] = np.nan if not zero_intercept else 0.0
-            result['r_squared'] = np.nan
-        
-        return result
+        return _regression(
+            x_data, y_data,
+            method=method,
+            zero_intercept=zero_intercept,
+            verbose=verbose,
+        )
 
     def rotate_romy_zne(self, st: Stream, inv: Inventory, use_components: List[str] = ["Z", "U", "V"], keep_z: bool = True) -> Stream:
         """
@@ -2318,10 +2230,162 @@ class sixdegrees():
         
         return final_results
 
+    def _rotation_pairs_with_acceleration(self) -> bool:
+        """
+        Rotation rate pairs with acceleration. A rotation angle pairs with velocity.
+        """
+        cfg = self.config if isinstance(getattr(self, 'config', None), dict) else {}
+        if 'runit' not in cfg or not cfg.get('runit'):
+            return True
+        unit = str(cfg['runit']).lower().replace(' ', '')
+        return 's' in unit
+
+    def _declared_translation_order(self) -> Optional[int]:
+        """
+        0 = displacement, 1 = velocity, 2 = acceleration.
+
+        None when the caller did not set tra_output or tunit.
+        """
+        cfg = self.config if isinstance(getattr(self, 'config', None), dict) else {}
+        if 'tra_output' in cfg and cfg.get('tra_output'):
+            key = str(cfg['tra_output']).strip().upper()
+            table = {
+                'DISP': 0, 'DISPLACEMENT': 0,
+                'VEL': 1, 'VELOCITY': 1,
+                'ACC': 2, 'ACCELERATION': 2,
+            }
+            if key not in table:
+                raise ValueError(
+                    f"tra_output must be DISP, VEL, or ACC, got {cfg['tra_output']}"
+                )
+            return table[key]
+        if 'tunit' in cfg and cfg.get('tunit'):
+            unit = str(cfg['tunit']).lower().replace(' ', '')
+            unit = unit.replace('$', '').replace('{', '').replace('}', '').replace('^', '')
+            if 's2' in unit or 's**2' in unit:
+                return 2
+            if unit in ('m', 'meter', 'meters'):
+                return 0
+            if 's' in unit:
+                return 1
+        return None
+
+    def _pairing_score(self, rot: Stream, tra: Stream, baz: Optional[float] = None) -> float:
+        """
+        Absolute zero-lag correlation of the Love or Rayleigh pair.
+
+        When ``baz`` is given, only that transverse is tested. When it is
+        omitted, every trial azimuth is weighted by how transverse the
+        particle motion is. A wrong azimuth can put velocity in phase with
+        rotation rate for an elliptical wave; that fake match is mostly
+        radial, so the transverse weight keeps the score low.
+        """
+        try:
+            n_full = min(len(tr.data) for tr in list(rot) + list(tra))
+            df = float(rot[0].stats.sampling_rate)
+            n_keep = min(n_full, max(int(60.0 * df), 32))
+            i0 = max(0, (n_full - n_keep) // 2)
+            sl = slice(i0, i0 + n_keep)
+            rot_z = rot.select(channel='*Z')[0].data[sl]
+            rot_n = rot.select(channel='*N')[0].data[sl]
+            rot_e = rot.select(channel='*E')[0].data[sl]
+            tra_z = tra.select(channel='*Z')[0].data[sl]
+            tra_n = tra.select(channel='*N')[0].data[sl]
+            tra_e = tra.select(channel='*E')[0].data[sl]
+        except (IndexError, ValueError):
+            return 0.0
+
+        def _cc(a, b):
+            if len(a) < 8 or np.allclose(a, 0) or np.allclose(b, 0):
+                return 0.0
+            value = xcorr_max(correlate(a, b, 0, demean=True, normalize='naive'))[1]
+            if not np.isfinite(value):
+                return 0.0
+            return abs(float(value))
+
+        def _transverse_weight(radial, transverse):
+            power_r = float(np.dot(radial, radial))
+            power_t = float(np.dot(transverse, transverse))
+            denom = power_r + power_t
+            if denom <= 0.0 or not np.isfinite(denom):
+                return 0.0
+            return power_t / denom
+
+        azimuths = (float(baz),) if baz is not None else tuple(range(0, 360, 15))
+        best = 0.0
+        for azimuth in azimuths:
+            acc_r, acc_t = rotate_ne_rt(tra_n, tra_e, azimuth)
+            rot_r, rot_t = rotate_ne_rt(rot_n, rot_e, azimuth)
+            if baz is not None:
+                best = max(best, _cc(rot_z, acc_t), _cc(tra_z, rot_t))
+            else:
+                love = _cc(rot_z, acc_t) * _transverse_weight(acc_r, acc_t)
+                rayleigh = _cc(tra_z, rot_t) * _transverse_weight(rot_r, rot_t)
+                best = max(best, love, rayleigh)
+        return best
+
+    def _missing_derivatives(self, rot: Stream, tra: Stream, baz: Optional[float] = None) -> int:
+        """
+        How many time derivatives the translation needs to be in phase with rotation.
+
+        Acceleration is in phase with rotation rate. Velocity is in quadrature with
+        rotation rate, so a broadband seismometer record (m/s) against a ring laser
+        (rad/s) needs one derivative before a zero-lag amplitude ratio is a phase velocity.
+        One missing derivative scales that ratio by 1/(2πf).
+        """
+        scores = []
+        trial = tra.copy()
+        for _ in range(3):
+            scores.append(self._pairing_score(rot, trial, baz=baz))
+            trial = trial.copy().differentiate()
+        k_best = int(np.argmax(scores))
+        if scores[k_best] < 0.2:
+            return 0
+        if k_best > 0 and scores[k_best] < scores[0] + 0.08:
+            return 0
+        return k_best
+
+    def _align_translation(self, rot: Stream, tra: Stream, baz: Optional[float] = None) -> Stream:
+        """
+        Return translation at the derivative order that matches rotation.
+
+        Rotation rate pairs with acceleration, so c = a_T / (2 ω_Z) for Love and
+        c = a_Z / ω_T for Rayleigh. Velocity paired with rotation rate is one
+        derivative low. Along the transverse used for the regression the
+        waveforms are then in quadrature, and an envelope amplitude ratio
+        reports c/(2πf).
+        """
+        tra = tra.copy()
+        # Rotation rate pairs with acceleration (order 2). A rotation angle pairs with velocity (order 1).
+        target = 2 if self._rotation_pairs_with_acceleration() else 1
+        declared = self._declared_translation_order()
+        if declared is None:
+            steps = self._missing_derivatives(rot, tra, baz=baz)
+            if target == 1:
+                integrated = tra.copy()
+                integrated.integrate()
+                raw_score = self._pairing_score(rot, tra, baz=baz)
+                if self._pairing_score(rot, integrated, baz=baz) > raw_score + 0.08:
+                    steps = -1
+        else:
+            steps = target - declared
+
+        if steps > 0:
+            for _ in range(steps):
+                tra.differentiate()
+            if getattr(self, 'verbose', False):
+                print(f"-> differentiated translation {steps} time(s) to match rotation")
+        elif steps < 0:
+            for _ in range(-steps):
+                tra.integrate()
+            if getattr(self, 'verbose', False):
+                print(f"-> integrated translation {-steps} time(s) to match rotation")
+        return tra
+
     def compute_backazimuth(self, wave_type: str="love", baz_step: int=1, baz_win_sec: float=30.0, 
                         rotation_data: Stream=None, translation_data: Stream=None,
                         baz_win_overlap: float=0.5, tangent_components: str="rotation", verbose: bool=False,
-                        out: bool=False, cc_threshold: float=0.0, cc_method: str="both") -> Dict:
+                        out: bool=False, cc_method: str="both") -> Dict:
         """
         Fast backazimuth estimation using two-stage grid search:
         1. Coarse search with 10° steps to find approximate maximum
@@ -2347,8 +2411,6 @@ class sixdegrees():
             Print progress information
         out : bool
             Return detailed output dictionary if True
-        cc_threshold : float
-            Minimum correlation coefficient threshold (default: 0.0)
         cc_method : str
             Method to use for correlation coefficient ('max', 'mid', 'both') (default: 'both')
         Returns:
@@ -2410,34 +2472,32 @@ class sixdegrees():
             numpy.ndarray
                 Fine grid backazimuths around the input backazimuths
             """            
-            # Create range around this backazimuth
-            fine_start = backazimuth - search_range
-            fine_end = backazimuth + search_range
-            
-            # Ensure we stay within 0-360 range
-            if fine_start < 0:
-                fine_start += 360
-            if fine_end > 360:
-                fine_end -= 360
-            
-            # Create fine search backazimuths
-            if fine_start < fine_end:
-                fine_baz = np.arange(fine_start, fine_end + baz_step, baz_step)
-            else:
-                # Handle wrap-around case
-                fine_baz1 = np.arange(fine_start, 360, baz_step)
-                fine_baz2 = np.arange(0, fine_end + baz_step, baz_step)
-                fine_baz = np.concatenate([fine_baz1, fine_baz2])
-            
-                # Normalize to 0-360
-                fine_baz = fine_baz % 360
-            
-            # Remove duplicates and sort
+            # Build the fine grid in unwrapped degrees, then fold into [0, 360).
+            # Stopping at fine_end + baz_step without folding can emit 360 or 365,
+            # which ObsPy rotate_ne_rt rejects.
+            fine_baz = np.arange(
+                backazimuth - search_range,
+                backazimuth + search_range + baz_step,
+                baz_step,
+            )
+            fine_baz = np.unique(np.round(fine_baz % 360.0, 10))
             return fine_baz
 
         def _compute_correlation_for_baz(backazimuth_val, idx1, idx2, wave_type, ACC, ROT):
-            """Compute correlation for a specific backazimuth value"""
+            """
+            Raw zero-lag CC and max-search score for one trial backazimuth.
+
+            Returns ``(raw_cc, search_score, transverse_fraction)``.
+
+            On a linearly polarized wave, ``raw_cc`` is ±1 over a ±90°
+            half-plane, so ``max`` ranks by
+            ``search_score = raw_cc × transverse_fraction``. The value stored
+            for the threshold is ``correlation_scaled_score``, which is on
+            the same scale as the raw correlation used for ``mid``.
+            Zero-crossings stay on ``raw_cc``.
+            """
             try:
+                backazimuth_val = float(backazimuth_val) % 360.0
                 if wave_type.lower() == "love":
                     # rotate NE to RT
                     HR, HT = rotate_ne_rt(
@@ -2447,17 +2507,23 @@ class sixdegrees():
                     )
 
                     JZ = ROT.select(channel="*Z")[0].data
+                    jz_win = JZ[idx1:idx2]
+                    hr_win = np.asarray(HR[idx1:idx2], dtype=float)
+                    ht_win = np.asarray(HT[idx1:idx2], dtype=float)
 
                     # compute correlation for backazimuth
                     ccorr = correlate(
-                        JZ[idx1:idx2],
-                        HT[idx1:idx2],
+                        jz_win,
+                        ht_win,
                         0, demean=True, normalize='naive', method='auto'
                     )
 
-                    # get maximum correlation
-                    xshift, cc_max = xcorr_max(ccorr)
-                    return cc_max
+                    xshift, raw_cc = xcorr_max(ccorr)
+                    power_r = float(np.dot(hr_win, hr_win))
+                    power_t = float(np.dot(ht_win, ht_win))
+                    denom = power_r + power_t
+                    weight = power_t / denom if denom > 0.0 else 0.0
+                    return raw_cc, raw_cc * weight, weight
 
                 elif wave_type.lower() == "rayleigh":
                     # rotate NE to RT
@@ -2468,25 +2534,30 @@ class sixdegrees():
                     )
 
                     HZ = ACC.select(channel="*Z")[0].data
+                    jr_win = np.asarray(JR[idx1:idx2], dtype=float)
+                    jt_win = np.asarray(JT[idx1:idx2], dtype=float)
 
                     # compute correlation for backazimuth
                     ccorr = correlate(
                         HZ[idx1:idx2],
-                        JT[idx1:idx2],
+                        jt_win,
                         0, demean=True, normalize='naive', method='auto'
                     )
 
-                    # get maximum correlation
-                    xshift, cc_max = xcorr_max(ccorr)
-                    return cc_max
+                    xshift, raw_cc = xcorr_max(ccorr)
+                    power_r = float(np.dot(jr_win, jr_win))
+                    power_t = float(np.dot(jt_win, jt_win))
+                    denom = power_r + power_t
+                    weight = power_t / denom if denom > 0.0 else 0.0
+                    return raw_cc, raw_cc * weight, weight
 
                 else:
-                    return nan
+                    return nan, nan, nan
 
             except Exception as e:
                 if verbose:
                     print(f"Error computing correlation for baz={backazimuth_val}: {e}")
-                return nan
+                return nan, nan, nan
 
         # Check config keywords
         keywords = ['tbeg', 'tend', 'sampling_rate',
@@ -2511,6 +2582,9 @@ class sixdegrees():
             ROT = rotation_data.copy()
         else:
             raise ValueError("no rotation or translation data provided")
+
+        # Acceleration with rotation rate, or velocity with rotation angle.
+        ACC = self._align_translation(ROT, ACC)
 
         # if wave_type.lower() == "tangent":
         #     # revert polarity if applied
@@ -2654,27 +2728,53 @@ class sixdegrees():
                         0, demean=True, normalize='naive', method='auto'
                     )
 
-                # remove 180° ambiguity using closest to theoretical backazimuth for acceleration components
+                # remove 180° ambiguity using the catalog backazimuth, wrapped at 360°
                 else:
-                    if self.event_info and 'backazimuth' in self.event_info:
-                        # compute rmse of baz0 and self.event_info['backazimuth']
-                        rmse = np.sqrt(np.mean((baz0 - self.event_info['backazimuth'])**2))
-                        
-                        # compute rmse of baz0 + 180 and self.event_info['backazimuth']
-                        rmse_180 = np.sqrt(np.mean((baz0 + 180 - self.event_info['backazimuth'])**2))
+                    info = getattr(self, 'event_info', None)
+                    event_baz = None
+                    if isinstance(info, dict) and info.get('backazimuth') is not None:
+                        try:
+                            event_baz = float(info['backazimuth'])
+                        except (TypeError, ValueError):
+                            event_baz = None
+                        if event_baz is not None and not np.isfinite(event_baz):
+                            event_baz = None
 
-                        # choose the one with the least rmse and set cc_max to 0 (dummy value)
-                        if rmse_180 < rmse:
-                            ccorr = [1] #[1e-6]
+                    if event_baz is not None:
+                        def _circ(a, b):
+                            return abs((float(a) - float(b) + 180.0) % 360.0 - 180.0)
+
+                        # cc_max < 0 below adds 180°. Pick the sign that keeps the closer heading.
+                        if _circ(baz0 + 180.0, event_baz) < _circ(baz0, event_baz):
+                            ccorr = [-1]
                         else:
-                            ccorr = [-1] #[1e-6]
+                            ccorr = [1]
+                    else:
+                        # No catalog heading. Under ObsPy rotate_ne_rt the Love
+                        # pair is positive at the physical heading, so the same
+                        # "flip if cc < 0" test as Rayleigh applies.
+                        try:
+                            _, acc_t = rotate_ne_rt(
+                                ACC.select(channel='*N')[0].data,
+                                ACC.select(channel='*E')[0].data,
+                                baz0,
+                            )
+                            rot_z = ROT.select(channel='*Z')[0].data
+                            ccorr = correlate(
+                                rot_z[idx1:idx2],
+                                acc_t[idx1:idx2],
+                                0, demean=True, normalize='naive', method='auto',
+                            )
+                        except (IndexError, AttributeError):
+                            ccorr = [1]
 
                 # get maximum correlation
                 xshift, cc_max = xcorr_max(ccorr)
 
-                # if correlation positive add 180 degrees
-                if cc_max < 0:  # cc_max > 0: #  changed after removing the polarity reversal above 
+                # negative correlation is the opposite heading
+                if cc_max < 0:
                     baz0 += 180
+                baz0 = float(baz0) % 360.0
 
                 # take absolute value of correlation for better visualization
                 cc_max = abs(cc_max)
@@ -2715,16 +2815,20 @@ class sixdegrees():
                 if verbose and i_win < 3:  # Show first few windows
                     print(f"  Processing window {i_win}: indices {idx1}-{idx2}")
 
-                # Coarse search
-                coarse_correlations = []
+                # Coarse search: raw CC for mid zero-crossings; score for max ranking
+                coarse_raw = []
+                coarse_scores = []
                 for coarse_baz in coarse_backazimuths:
-                    cc_max = _compute_correlation_for_baz(coarse_baz, idx1, idx2, wave_type, ACC, ROT)
-                    coarse_correlations.append(cc_max)
+                    raw_cc, score, _weight = _compute_correlation_for_baz(
+                        coarse_baz, idx1, idx2, wave_type, ACC, ROT
+                    )
+                    coarse_raw.append(raw_cc)
+                    coarse_scores.append(score)
 
-                # Find best coarse backazimuth
-                best_coarse_idx = np.argmax(coarse_correlations)
+                # Find best coarse backazimuth via transverse-weighted score
+                best_coarse_idx = np.argmax(coarse_scores)
                 best_coarse_baz = coarse_backazimuths[best_coarse_idx]
-                best_coarse_cc = coarse_correlations[best_coarse_idx]
+                best_coarse_cc = coarse_raw[best_coarse_idx]
 
                 if verbose and i_win < 3:
                     print(f"    Window {i_win}: Best coarse baz = {best_coarse_baz:.1f}° (cc = {best_coarse_cc:.3f})")
@@ -2745,25 +2849,31 @@ class sixdegrees():
                         # Create fine search backazimuths using helper function
                         fine_backazimuths = _get_fine_grid(best_coarse_baz, search_range, baz_step)
 
-                        # Fine search
-                        fine_correlations = []
+                        # Fine search: rank by score, store the correlation-scaled score
+                        fine_raw = []
+                        fine_scores = []
+                        fine_weights = []
                         for fine_baz in fine_backazimuths:
-                            cc_max = _compute_correlation_for_baz(fine_baz, idx1, idx2, wave_type, ACC, ROT)
-                            fine_correlations.append(cc_max)
+                            raw_cc, score, weight = _compute_correlation_for_baz(
+                                fine_baz, idx1, idx2, wave_type, ACC, ROT
+                            )
+                            fine_raw.append(raw_cc)
+                            fine_scores.append(score)
+                            fine_weights.append(weight)
 
-                        # Find best fine backazimuth
-                        best_fine_idx = np.argmax(fine_correlations)
+                        best_fine_idx = np.argmax(fine_scores)
                         best_fine_baz = fine_backazimuths[best_fine_idx]
-                        best_fine_cc = fine_correlations[best_fine_idx]
+                        best_fine_cc = fine_raw[best_fine_idx]
 
-                        # Store max result
+                        # Store max result. The mesh keeps the raw correlation.
                         final_idx = np.argmin(np.abs(final_backazimuths - best_fine_baz))
                         if final_idx < len(final_backazimuths) and i_win < corrbaz.shape[1]:
                             corrbaz[final_idx, i_win] = best_fine_cc
-                        
-                        # Store max values
-                        maxbaz[i_win] = best_fine_baz
-                        maxcorr[i_win] = best_fine_cc
+
+                        maxbaz[i_win] = float(best_fine_baz) % 360.0
+                        maxcorr[i_win] = correlation_scaled_score(
+                            best_fine_cc, fine_weights[best_fine_idx]
+                        )
                 
                     except Exception as e:
                         print(f"Error in max calculation: {e}")
@@ -2771,8 +2881,8 @@ class sixdegrees():
                 # Stage 3: Calculate mid backazimuth if mid method is requested
                 if cc_method in ['mid', 'both']:
                     try:
-                        # Use zero crossing approach
-                        baz_pad, cc_pad = _padding(coarse_backazimuths, np.array(coarse_correlations), coarse_step, Ndegree=120)
+                        # Zero crossings of the raw signed CC curve (Yuan et al. 2021)
+                        baz_pad, cc_pad = _padding(coarse_backazimuths, np.array(coarse_raw), coarse_step, Ndegree=120)
                         null1, null2 = _get_zero_crossings(cc_pad)
                         
                         # Calculate mid backazimuth as center between zero crossings
@@ -2785,15 +2895,19 @@ class sixdegrees():
                         fine_baz_lower = _get_fine_grid(baz_lower, search_range, baz_step)
                         fine_baz_upper = _get_fine_grid(baz_upper, search_range, baz_step)
 
-                        # Calculate correlations for fine grid
+                        # Fine zero crossings also on raw CC
                         fine_cc_lower = []
                         for fine_baz in fine_baz_lower:
-                            cc_max = _compute_correlation_for_baz(fine_baz, idx1, idx2, wave_type, ACC, ROT)
-                            fine_cc_lower.append(cc_max)
+                            raw_cc, _score, _weight = _compute_correlation_for_baz(
+                                fine_baz, idx1, idx2, wave_type, ACC, ROT
+                            )
+                            fine_cc_lower.append(raw_cc)
                         fine_cc_upper = []
                         for fine_baz in fine_baz_upper:
-                            cc_max = _compute_correlation_for_baz(fine_baz, idx1, idx2, wave_type, ACC, ROT)
-                            fine_cc_upper.append(cc_max)
+                            raw_cc, _score, _weight = _compute_correlation_for_baz(
+                                fine_baz, idx1, idx2, wave_type, ACC, ROT
+                            )
+                            fine_cc_upper.append(raw_cc)
 
                         # Find zero crossings in fine grid
                         fine_null_lower_idx = np.argmin(np.abs(fine_cc_lower))
@@ -2813,8 +2927,12 @@ class sixdegrees():
                         # handle wrap-around
                         baz_mid = baz_mid % 360
 
-                        # Get correlation at mid point
-                        cc_mid = _compute_correlation_for_baz(baz_mid, idx1, idx2, wave_type, ACC, ROT)
+                        # Correlation-scaled score at the mid azimuth. Zero crossings
+                        # above used the raw correlation.
+                        cc_mid, _score, weight_mid = _compute_correlation_for_baz(
+                            baz_mid, idx1, idx2, wave_type, ACC, ROT
+                        )
+                        cc_mid = correlation_scaled_score(cc_mid, weight_mid)
 
                         # Normalize to 0-360
                         if baz_mid < 0:
@@ -2823,7 +2941,7 @@ class sixdegrees():
                             baz_mid -= 360
                                                 
                         # Store mid result
-                        midbaz[i_win] = baz_mid
+                        midbaz[i_win] = float(baz_mid) % 360.0
                         midcorr[i_win] = cc_mid
                         
                     except Exception as e:
@@ -2917,7 +3035,6 @@ class sixdegrees():
         
         # Get and process streams
         rot = self.get_stream("rotation").copy()
-        acc = self.get_stream("translation").copy()
         
         # Get sampling rate
         df = self.sampling_rate
@@ -2936,6 +3053,11 @@ class sixdegrees():
                 baz = self.event_info['backazimuth']
             else:
                 raise ValueError("No backazimuth provided or available")
+
+        # Match derivative order on the transverse that enters the regression.
+        acc = self._align_translation(
+            rot, self.get_stream("translation").copy(), baz=baz
+        )
         
         # Get Z component and rotate components to radial-transverse
         if wave_type == 'rayleigh':
@@ -3080,7 +3202,6 @@ class sixdegrees():
         
         # Get and process streams
         rot = self.get_stream("rotation").copy()
-        acc = self.get_stream("translation").copy()
         
         # Get sampling rate
         df = self.sampling_rate
@@ -3101,6 +3222,12 @@ class sixdegrees():
                 baz = self.baz_estimated[wave_type.lower()]
             else:
                 raise ValueError("No backazimuth provided or available")
+
+        # Envelope amplitudes of velocity and rotation rate still correlate, and
+        # their ratio is the phase velocity divided by 2πf. Differentiate first.
+        acc = self._align_translation(
+            rot, self.get_stream("translation").copy(), baz=baz
+        )
         
         # Get Z component and rotate components to radial-transverse
         if wave_type == 'rayleigh':
@@ -3215,7 +3342,7 @@ class sixdegrees():
                                  velocity_threshold: float=None, baz_step: int=1,
                                  time_window_overlap: float=0.5,
                                  velocity_method: str='odr', zero_intercept: bool=True,
-                                 cc_method: str='max', verbose: bool=False, n_jobs: int=None) -> Dict:
+                                 cc_method: str='mid', verbose: bool=False, n_jobs: int=None) -> Dict:
         """
         Compute dispersion curves for Love or Rayleigh waves using octave frequency bands
         with adaptive time windows.
@@ -3259,8 +3386,9 @@ class sixdegrees():
         zero_intercept : bool
             Force intercept to be zero in regression if True (default: True)
         cc_method : str
-            Cross-correlation method for backazimuth computation ('max', 'mid', or 'both').
-            Default is 'max'.
+            Backazimuth estimator ('mid' or 'max'). Default is 'mid', the
+            midpoint of the correlation zero-crossings. 'max' is the azimuth
+            of the correlation peak.
         verbose : bool
             Print progress information
         n_jobs : int, optional
@@ -3342,7 +3470,16 @@ class sixdegrees():
                 if use_theoretical_baz:
                     if verbose:
                         print(f"    Using theoretical backazimuth: {theoretical_baz:.1f}°")
-                    backazimuths = np.full(int((rot_band[0].stats.npts / rot_band[0].stats.sampling_rate) / time_window_sec) + 1, theoretical_baz)
+                    df_band = float(sampling_rate)
+                    win_samples_baz = int(time_window_sec * df_band)
+                    overlap_samples_baz = int(win_samples_baz * time_window_overlap)
+                    step_baz = win_samples_baz - overlap_samples_baz
+                    n_samples_baz = len(rot_band[0].data)
+                    if win_samples_baz < 1 or step_baz < 1 or n_samples_baz < win_samples_baz:
+                        backazimuths = np.array([], dtype=float)
+                    else:
+                        n_baz_windows = int((n_samples_baz - win_samples_baz) / step_baz) + 1
+                        backazimuths = np.full(n_baz_windows, theoretical_baz)
                     baz_results = None
                 else:
                     if verbose:
@@ -3533,6 +3670,11 @@ class sixdegrees():
             import numpy as np
             from obspy.signal.rotate import rotate_ne_rt
             from obspy.signal.cross_correlation import correlate, xcorr_max
+
+            baz_values = np.asarray(baz, dtype=float).ravel()
+            finite_baz = baz_values[np.isfinite(baz_values)]
+            baz_for_order = float(np.median(finite_baz)) if finite_baz.size else None
+            acc_stream = self._align_translation(rot_stream, acc_stream, baz=baz_for_order)
             
             # Convert baz to array if it's a single value
             baz = np.asarray(baz)
@@ -3857,7 +3999,7 @@ class sixdegrees():
 
     def compare_backazimuth_methods(self, Twin: float, Toverlap: float, baz_theo: float=None, 
                                   baz_theo_margin: float=10, baz_step: int=1, minors: bool=True,
-                                  cc_threshold: float=0, cc_method: str='max', plot: bool=False, output: bool=False,
+                                  cc_threshold: float=0, cc_method: str='mid', plot: bool=False, output: bool=False,
                                   precomputed: bool=True, wave_types: list=None, colorcode_tangent: bool=True) -> Tuple[plt.Figure, Dict]:
         """
         Compare different backazimuth estimation methods
@@ -3867,7 +4009,8 @@ class sixdegrees():
         Twin : float
             Window length in seconds for backazimuth estimation
         Toverlap : float
-            Window overlap in percent (0-100)
+            Window overlap as a fraction (0-1). Values greater than 1 are
+            treated as percent (0-100) and divided by 100.
         baz_theo : float, optional
             Theoretical backazimuth in degrees
         baz_theo_margin : float, optional
@@ -3885,7 +4028,8 @@ class sixdegrees():
         precomputed : bool, optional
             Whether to use precomputed backazimuth results if True
         cc_method : str, optional
-            Method to use for cross-correlation coefficient thresholding ('max' or 'mid')
+            Backazimuth to show ('mid' or 'max'). Default is 'mid', the
+            zero-crossing midpoint.
         wave_types : list, optional
             List of wave types to show. Options: 'love', 'rayleigh', 'tangent'. 
             Default is None which shows all wave types.
@@ -3903,6 +4047,16 @@ class sixdegrees():
         import scipy.stats as sts
         from numpy import ones, linspace, histogram, concatenate, average
         from numpy import argmax, sqrt, cov, array, arange, nan
+
+        # compute_backazimuth expects a fraction. Accept percent for older callers.
+        if Toverlap > 1.0:
+            overlap_fraction = float(Toverlap) / 100.0
+        else:
+            overlap_fraction = float(Toverlap)
+        if not 0.0 <= overlap_fraction < 1.0:
+            raise ValueError(
+                f"Toverlap must be a fraction in [0, 1) or a percent in (1, 100]; got {Toverlap}"
+            )
         
         # Set default wave types if not provided
         if wave_types is None:
@@ -3970,7 +4124,7 @@ class sixdegrees():
                     wave_type=wave_type,
                     baz_step=baz_step,
                     baz_win_sec=Twin,
-                    baz_win_overlap=Toverlap,
+                    baz_win_overlap=overlap_fraction,
                     out=True
                 )
             
@@ -4009,7 +4163,7 @@ class sixdegrees():
                     'wave_type': wave_type,
                     'baz_step': baz_step,
                     'baz_win_sec': Twin,
-                    'baz_win_overlap': Toverlap,
+                    'baz_win_overlap': overlap_fraction,
                     'cc_threshold': cc_threshold,
                 }
             }
@@ -4181,7 +4335,7 @@ class sixdegrees():
             
             # Add title
             title = f"{rot[0].stats.starttime.date} {str(rot[0].stats.starttime.time).split('.')[0]} UTC"
-            title += f" | {self.fmin}-{self.fmax} Hz | T = {Twin} s | {Toverlap*100:.0f}% overlap"
+            title += f" | {self.fmin}-{self.fmax} Hz | T = {Twin} s | {overlap_fraction*100:.0f}% overlap"
             if baz_theo is not None:
                 title += f" | expected BAz = {baz_theo:.1f}°"
             if cc_threshold > 0:
@@ -4563,9 +4717,9 @@ class sixdegrees():
         Parameters:
         -----------
         rotation_data : Stream, optional
-            Rotational data stream (if None, uses self.get_stream("rotation", raw=True))
+            Rotational data stream (if None, uses self.get_stream("rotation", raw=False))
         translation_data : Stream, optional
-            Translation data stream (if None, uses self.get_stream("translation", raw=True))
+            Translation data stream (if None, uses self.get_stream("translation", raw=False))
         wave_type : str
             Type of wave to analyze ('love' or 'rayleigh')
         baz_results : Dict
@@ -4573,7 +4727,7 @@ class sixdegrees():
         cc_method : str
             Mode to use for backazimuth selection ('max' or 'mid')
         method : str
-            Method to use for velocity computation ('odr', 'ransac', or 'theilsen')
+            Method to use for velocity computation ('odr', 'ransac', 'theilsen', or 'ols')
         cc_threshold : float, optional
             Minimum cross-correlation coefficient to consider, by default 0.0
         r_squared_threshold : float, optional
@@ -4599,14 +4753,15 @@ class sixdegrees():
         from tqdm import tqdm
         from obspy.signal.rotate import rotate_ne_rt
 
-        # Get streams - use object data if not provided
+        # Get streams - use object data if not provided. Both sides must be the
+        # same processing level; raw translation against filtered rotation mixes bands.
         if rotation_data is None:
             rot = self.get_stream("rotation", raw=False).copy()
         else:
             rot = rotation_data.copy()
         
         if translation_data is None:
-            tra = self.get_stream("translation", raw=True).copy()
+            tra = self.get_stream("translation", raw=False).copy()
         else:
             tra = translation_data.copy()
 
@@ -4617,8 +4772,8 @@ class sixdegrees():
             raise ValueError(f"Invalid wave type: {wave_type}. Use 'love' or 'rayleigh'")
         if cc_method.lower() not in ['max', 'mid']:
             raise ValueError(f"Invalid cc method: {cc_method}. Use 'max' or 'mid'")
-        if method.lower() not in ['odr', 'ransac', 'theilsen']:
-            raise ValueError(f"Invalid method: {method}. Use 'odr' or 'ransac' or 'theilsen'")
+        if method.lower() not in ['odr', 'ransac', 'theilsen', 'ols']:
+            raise ValueError(f"Invalid method: {method}. Use 'odr', 'ransac', 'theilsen', or 'ols'")
 
         # Get sampling rate and validate
         df = rot[0].stats.sampling_rate
@@ -4643,6 +4798,11 @@ class sixdegrees():
         # Validate array lengths
         if not (len(baz) == len(ttt) == len(ccc)):
             raise ValueError("Inconsistent lengths in backazimuth results")
+
+        baz_values = np.asarray(baz, dtype=float).ravel()
+        finite_baz = baz_values[np.isfinite(baz_values)]
+        baz_for_order = float(np.median(finite_baz)) if finite_baz.size else None
+        tra = self._align_translation(rot, tra, baz=baz_for_order)
 
         # Get components
         try:
@@ -4742,8 +4902,14 @@ class sixdegrees():
             else:
                 velocities[i] = reg_results['slope']
 
-        if self.event_info and 'backazimuth' in self.event_info:
-            baz_theo = self.event_info['backazimuth']
+        baz_theo = None
+        info = getattr(self, 'event_info', None)
+        if isinstance(info, dict) and info.get('backazimuth') is not None:
+            baz_theo = info['backazimuth']
+        elif getattr(self, 'baz_theo', None) is not None:
+            baz_theo = self.baz_theo
+        elif getattr(self, 'theoretical_baz', None) is not None:
+            baz_theo = self.theoretical_baz
 
         return {
             'time': ttt,
@@ -4987,11 +5153,11 @@ class sixdegrees():
             kde_max_shifted = np.argmax(kde_shifted.pdf(kde_angles))
 
             # get the estimate of the backazimuth corrected for the shift
-            baz_estimate = kde_max_shifted - shift
+            baz_estimate = (kde_max_shifted - shift) % 360
 
-            # shift new kde
+            # wrap the angle axis only; densities must not be folded with % 360
             kde_angles_new = (kde_angles - shift) % 360
-            kde_values_new = (kde_shifted.pdf(kde_angles)) % 360
+            kde_values_new = kde_shifted.pdf(kde_angles)
 
             # resort the new kde
             idx = np.argsort(kde_angles_new)
@@ -5009,9 +5175,11 @@ class sixdegrees():
                 # Fallback to unweighted standard deviation
                 dev = int(np.round(np.std(_baz_shifted), 0))
 
-            # get median absolute deviation
+            # MAD in the shifted frame. baz_estimate is back in the original
+            # frame, so it must not be subtracted from the shifted angles.
             try:
-                mad = int(np.round(np.median(np.abs(_baz_shifted - baz_estimate)), 0))
+                delta = (_baz_shifted - kde_max_shifted + 180.0) % 360.0 - 180.0
+                mad = int(np.round(np.median(np.abs(delta)), 0))
             except Exception:
                 mad = np.nan
 
