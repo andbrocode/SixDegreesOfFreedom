@@ -172,6 +172,7 @@ class sixdegrees():
         # polarity dictionary
         self.pol_applied = False
         self.pol_dict = {}
+        self.st_before_tilt = None
 
         # Add new attributes
         self.rot_components = None  # Components to rotate from (e.g., 'ZUV')
@@ -848,6 +849,8 @@ class sixdegrees():
         '''
         self.st.trim(t1, t2)
         self.st0.trim(t1, t2)
+        if getattr(self, "st_before_tilt", None) is not None:
+            self.st_before_tilt.trim(t1, t2)
         self.tbeg = t1
         self.tend = t2
 
@@ -927,6 +930,7 @@ class sixdegrees():
 
         # assign stream to object
         self.st = st0
+        self.st_before_tilt = None
 
         # write polarity dictionary for all traces
         self.pol_dict.update({tr.stats.channel[1:]: 1 for tr in self.st})
@@ -1265,6 +1269,7 @@ class sixdegrees():
 
         # reset stream to raw stream
         self.st = self.st0.copy()
+        self.st_before_tilt = None
 
         # set fmin and fmax
         if fmin is not None:
@@ -1384,6 +1389,8 @@ class sixdegrees():
             >>> sd.correct_tilt(g=9.81, raw=True)
         '''
 
+        self.st_before_tilt = self.st.copy()
+
         tr_je = self.st.select(channel="*JE")[0].copy()
         tr_jn = self.st.select(channel="*JN")[0].copy()
 
@@ -1392,12 +1399,23 @@ class sixdegrees():
             tr_je = tr_je.integrate()
             tr_jn = tr_jn.integrate()
 
-        self.st.select(channel="*HN")[0].data -= -g*tr_je.data
-        self.st.select(channel="*HE")[0].data -= g*tr_jn.data
+        # In right-handed (E, N, Z_up), gravitational tilt leakage on horizontal
+        # inertial accelerometers is:
+        #   a_{N,tilt} = +g * Theta_E,   a_{E,tilt} = -g * Theta_N
+        # Subtracting tilt leakage yields true translational acceleration:
+        #   a_{N,corr} = a_N - g * Theta_E
+        #   a_{E,corr} = a_E + g * Theta_N
+        self.st.select(channel="*HN")[0].data -= g * tr_je.data
+        self.st.select(channel="*HE")[0].data += g * tr_jn.data
 
         if raw:
-            self.st0.select(channel="*HN")[0].data -= -g*tr_je.data
-            self.st0.select(channel="*HE")[0].data -= g*tr_jn.data
+            tr_je0 = self.st0.select(channel="*JE")[0].copy()
+            tr_jn0 = self.st0.select(channel="*JN")[0].copy()
+            if data_type == 'acceleration':
+                tr_je0 = tr_je0.integrate()
+                tr_jn0 = tr_jn0.integrate()
+            self.st0.select(channel="*HN")[0].data -= g * tr_je0.data
+            self.st0.select(channel="*HE")[0].data += g * tr_jn0.data
 
     def polarity_stream(self, pol_dict: Dict={}, raw: bool=False):
         '''
@@ -1477,15 +1495,22 @@ class sixdegrees():
         if tbeg >= tend:
             raise ValueError(f"tbeg ({tbeg}) must be before tend ({tend})")
         
-        # Determine which stream to modify
-        stream = self.st0 if raw else self.st
-        
-        if stream is None or len(stream) == 0:
-            raise ValueError("Stream is empty. Please load data first.")
-        
+        # Determine which stream(s) to modify: always modify self.st, and when
+        # raw=True also apply the replacement to self.st0 (avoiding duplicate
+        # trace edits if self.st and self.st0 alias the same Trace objects).
+        if self.st is None or len(self.st) == 0:
+            if not (raw and self.st0 is not None and len(self.st0) > 0):
+                raise ValueError("Stream is empty. Please load data first.")
+            target_streams = [self.st0]
+        else:
+            target_streams = [self.st]
+            if raw and self.st0 is not None and len(self.st0) > 0 and self.st0 is not self.st:
+                target_streams.append(self.st0)
+
         # Track which traces were modified
         modified_traces = []
-        
+        seen_trace_ids = set()
+
         # Helper function to check if a channel matches a pattern
         def channel_matches(channel: str, pattern: str) -> bool:
             """
@@ -1504,49 +1529,54 @@ class sixdegrees():
             # Otherwise, check if pattern is contained in channel or exact match
             else:
                 return pattern in channel or channel == pattern
-        
-        # Iterate through traces in the stream
-        for tr in stream:
-            # Check if this trace matches any channel pattern
-            if channel_list is None:
-                # Apply to all traces if no channel list specified
-                match = True
-            else:
-                # Check if trace channel matches any pattern in channel_list
-                match = any(channel_matches(tr.stats.channel, pattern) for pattern in channel_list)
-            
-            if match:
-                # Check if time window overlaps with trace time range
-                trace_start = tr.stats.starttime
-                trace_end = tr.stats.endtime
-                
-                # Skip if time window doesn't overlap with trace
-                if tend < trace_start or tbeg > trace_end:
-                    if self.verbose:
-                        print(f"  -> Skipping {tr.id}: time window doesn't overlap with trace")
+
+        # Iterate through traces in the target stream(s)
+        for stream in target_streams:
+            for tr in stream:
+                if id(tr) in seen_trace_ids:
                     continue
-                
-                # Calculate indices for the time window
-                # Clamp window to trace boundaries
-                window_start = max(tbeg, trace_start) # get the maximum of the start time of the window and the start time of the trace
-                window_end = min(tend, trace_end)
-                
-                # Get sample indices
-                start_idx = int((window_start - trace_start) / tr.stats.delta)
-                end_idx = int((window_end - trace_start) / tr.stats.delta) + 1
-                
-                # Ensure indices are within bounds
-                start_idx = max(0, min(start_idx, len(tr.data)))
-                end_idx = max(0, min(end_idx, len(tr.data)))
-                
-                if start_idx < end_idx:
-                    # Replace values in the window
-                    tr.data[start_idx:end_idx] = value
-                    modified_traces.append(tr.id)
-                    
-                    if self.verbose:
-                        print(f"  -> Replaced {end_idx - start_idx} samples in {tr.id} "
-                              f"from {window_start} to {window_end} with value {value}")
+                seen_trace_ids.add(id(tr))
+                # Check if this trace matches any channel pattern
+                if channel_list is None:
+                    # Apply to all traces if no channel list specified
+                    match = True
+                else:
+                    # Check if trace channel matches any pattern in channel_list
+                    match = any(channel_matches(tr.stats.channel, pattern) for pattern in channel_list)
+
+                if match:
+                    # Check if time window overlaps with trace time range
+                    trace_start = tr.stats.starttime
+                    trace_end = tr.stats.endtime
+
+                    # Skip if time window doesn't overlap with trace
+                    if tend < trace_start or tbeg > trace_end:
+                        if self.verbose:
+                            print(f"  -> Skipping {tr.id}: time window doesn't overlap with trace")
+                        continue
+
+                    # Calculate indices for the time window
+                    # Clamp window to trace boundaries
+                    window_start = max(tbeg, trace_start)
+                    window_end = min(tend, trace_end)
+
+                    # Get sample indices
+                    start_idx = int((window_start - trace_start) / tr.stats.delta)
+                    end_idx = int((window_end - trace_start) / tr.stats.delta) + 1
+
+                    # Ensure indices are within bounds
+                    start_idx = max(0, min(start_idx, len(tr.data)))
+                    end_idx = max(0, min(end_idx, len(tr.data)))
+
+                    if start_idx < end_idx:
+                        # Replace values in the window
+                        tr.data[start_idx:end_idx] = value
+                        if tr.id not in modified_traces:
+                            modified_traces.append(tr.id)
+
+                        if self.verbose:
+                            print(f"  -> Replaced {end_idx - start_idx} samples in {tr.id} "
+                                  f"from {window_start} to {window_end} with value {value}")
 
         if self.verbose and len(modified_traces) == 0:
             print(f"  -> No traces matched the channel patterns: {channel_list}")
@@ -3342,7 +3372,8 @@ class sixdegrees():
                                  velocity_threshold: float=None, baz_step: int=1,
                                  time_window_overlap: float=0.5,
                                  velocity_method: str='odr', zero_intercept: bool=True,
-                                 cc_method: str='mid', verbose: bool=False, n_jobs: int=None) -> Dict:
+                                 cc_method: str='mid', raw: bool=True,
+                                 verbose: bool=False, n_jobs: int=None) -> Dict:
         """
         Compute dispersion curves for Love or Rayleigh waves using octave frequency bands
         with adaptive time windows.
@@ -3389,6 +3420,11 @@ class sixdegrees():
             Backazimuth estimator ('mid' or 'max'). Default is 'mid', the
             midpoint of the correlation zero-crossings. 'max' is the azimuth
             of the correlation peak.
+        raw : bool, optional
+            If True (default), read from the raw unfiltered stream (``self.st0``)
+            before bandpass-filtering each octave band. Set to False to read
+            from ``self.st`` when glitch masking or tilt correction was applied
+            only to ``self.st``.
         verbose : bool
             Print progress information
         n_jobs : int, optional
@@ -3902,9 +3938,9 @@ class sixdegrees():
             print(f"  Octave fraction: 1/{octave_fraction}")
             print(f"  Window factor: {window_factor}")
         
-        # Get original streams
-        rot_original = self.get_stream("rotation", raw=True).copy()
-        acc_original = self.get_stream("translation", raw=True).copy()
+        # Get source streams (raw=True uses self.st0; raw=False uses preprocessed self.st)
+        rot_original = self.get_stream("rotation", raw=raw).copy()
+        acc_original = self.get_stream("translation", raw=raw).copy()
         
         # Determine number of parallel jobs
         if n_jobs is None:
@@ -3927,6 +3963,7 @@ class sixdegrees():
                 'cc_threshold': cc_threshold,
                 'velocity_threshold': velocity_threshold,
                 'use_theoretical_baz': use_theoretical_baz,
+                'raw': raw,
             }
         }
         
@@ -3995,6 +4032,391 @@ class sixdegrees():
         if verbose:
             print(f"\nCompleted dispersion curve computation for {wave_type} waves")
         
+        return results
+
+    def compute_body_waves(
+        self,
+        baz: Optional[float] = None,
+        origin_time: Optional[Union[str, UTCDateTime]] = None,
+        distance_deg: Optional[float] = None,
+        distance_km: Optional[float] = None,
+        depth_km: Optional[float] = None,
+        p_arrival: Optional[float] = None,
+        s_arrival: Optional[float] = None,
+        arrival_shift: float = 0.0,
+        p_win_sec: float = 18.0,
+        s_win_sec: float = 20.0,
+        vp_vs_ratio: float = 1.75,
+        vp_local: Optional[float] = None,
+        vs_crust: float = 2850.0,
+        earth_model: str = "prem",
+        regression_method: str = "tls",
+        zero_intercept: bool = False,
+        baz_step: float = 1.0,
+        raw: bool = False,
+        verbose: bool = False,
+    ) -> Dict:
+        """
+        Analyze P- and S-wave 6-DoF horizontal slownesses, free-surface P-wave
+        polarization and refracted incidence angle, post-critical SV ellipticity,
+        SH trial-backazimuth trade-off, and upgoing ``(P, SV, SH)`` wavefield
+        decomposition.
+
+        Polarity handling
+        -----------------
+        Automatically inspects ``self.pol_dict`` so true upward vertical
+        acceleration ``a_{Z,up}`` is always used in the free-surface elastodynamic
+        relations, regardless of whether ``polarity_stream({'HZ': -1})`` was
+        previously applied for Rayleigh-wave visual alignment.
+
+        Parameters
+        ----------
+        baz : float, optional
+            Backazimuth in degrees (0-360). Resolved from ``self.baz_theo`` or
+            ``self.event_info['backazimuth']`` when omitted.
+        origin_time : str or UTCDateTime, optional
+            Event origin time. Resolved from ``self.event_info`` or
+            ``self.config['origin_time']`` when omitted; defaults to stream start.
+        distance_deg, distance_km : float, optional
+            Epicentral distance in degrees or kilometers (used for TauP ray
+            tracing when ``p_arrival`` or ``s_arrival`` is not given).
+        depth_km : float, optional
+            Hypocentral depth in km (used for TauP ray tracing).
+        p_arrival, s_arrival : float, optional
+            Reference P and S travel times in seconds relative to ``origin_time``.
+            If omitted, computed automatically via ``obspy.taup.TauPyModel``.
+        arrival_shift : float, optional
+            Time shift in seconds added to reference P/S arrivals to align the
+            direct-phase regression window ``[t_arr + shift, t_arr + shift + win]``
+            with observed waveform onsets (default: 0.0).
+        p_win_sec, s_win_sec : float, optional
+            Direct-P and direct-S window lengths in seconds (defaults: 18.0, 20.0).
+        vp_vs_ratio : float, optional
+            Local ``v_P / v_S`` ratio ``kappa`` (default: 1.75).
+        vp_local : float, optional
+            Optional explicit near-surface ``v_P`` in ``m/s`` for ``theta_P``.
+        vs_crust : float, optional
+            Upper-crustal shear speed in ``m/s`` used to project ``p_S`` into
+            ``theta_S = arcsin(p_S * vs_crust)`` (default: 2850.0 m/s).
+        earth_model : str, optional
+            TauP 1-D reference model name (default: ``'prem'``).
+        regression_method : {'tls', 'odr', 'ransac', 'theilsen', 'ols'}, optional
+            Slowness regression estimator (default: ``'tls'``).
+        zero_intercept : bool, optional
+            Force regression through zero if True (default: False).
+        baz_step : float, optional
+            Step in degrees for SH trial-backazimuth diagnostic (default: 1.0).
+        raw : bool, optional
+            Read from ``self.st0`` if True, else ``self.st`` (default: False).
+        verbose : bool, optional
+            Print summary diagnostics if True.
+
+        Returns
+        -------
+        Dict
+            Structured dictionary accepted by :func:`plot_body_wave_zoom` and
+            :func:`plot_body_wave_analysis`.
+        """
+        from obspy.geodetics.base import kilometers2degrees
+        from sixdegrees.utils.body_waves import (
+            decompose_free_surface_wavefield,
+            estimate_horizontal_slowness,
+            estimate_psv_polarization,
+            evaluate_sh_backazimuth_sweep,
+            retrieve_p_wave_properties,
+            retrieve_s_wave_properties,
+        )
+
+        ev = getattr(self, "event_info", None) or {}
+
+        if baz is None:
+            if getattr(self, "baz_theo", None) is not None:
+                baz = float(self.baz_theo)
+            elif getattr(self, "theoretical_baz", None) is not None:
+                baz = float(self.theoretical_baz)
+            elif "backazimuth" in ev and ev["backazimuth"] is not None:
+                baz = float(ev["backazimuth"])
+            elif "baz" in self.config:
+                baz = float(self.config["baz"])
+            else:
+                raise ValueError(
+                    "Backazimuth 'baz' must be provided or available in self.event_info / self.baz_theo."
+                )
+        baz = float(baz) % 360.0
+
+        rot_st = self.get_stream("rotation", raw=raw).copy()
+        tra_st = self._align_translation(rot_st, self.get_stream("translation", raw=raw).copy())
+        if len(rot_st) < 3 or len(tra_st) < 3:
+            raise ValueError("compute_body_waves requires 3 rotational and 3 translational components.")
+
+        tr_hz = tra_st.select(channel="*Z")[0]
+        tr_hn = tra_st.select(channel="*N")[0]
+        tr_he = tra_st.select(channel="*E")[0]
+        tr_jz = rot_st.select(channel="*Z")[0]
+        tr_jn = rot_st.select(channel="*N")[0]
+        tr_je = rot_st.select(channel="*E")[0]
+
+        n_pts = min(len(tr.data) for tr in (tr_hz, tr_hn, tr_he, tr_jz, tr_jn, tr_je))
+        if origin_time is None:
+            if "origin_time" in ev and ev["origin_time"] is not None:
+                t0 = UTCDateTime(ev["origin_time"])
+            elif "origin_time" in self.config and self.config["origin_time"] is not None:
+                t0 = UTCDateTime(self.config["origin_time"])
+            else:
+                t0 = tr_hz.stats.starttime
+        else:
+            t0 = UTCDateTime(origin_time)
+
+        times = np.arange(n_pts, dtype=float) * float(tr_hz.stats.delta) + float(tr_hz.stats.starttime - t0)
+
+        # Undo any display polarity flips recorded in self.pol_dict so physical
+        # calculations operate strictly in right-handed (E, N, Z_up).
+        def _pol_sign(channel_code: str) -> float:
+            suffix = channel_code[1:] if len(channel_code) >= 3 else channel_code
+            return float(self.pol_dict.get(suffix, self.pol_dict.get(channel_code, 1.0)))
+
+        a_z_up = np.asarray(tr_hz.data[:n_pts], dtype=float) * _pol_sign(tr_hz.stats.channel)
+        a_n = np.asarray(tr_hn.data[:n_pts], dtype=float) * _pol_sign(tr_hn.stats.channel)
+        a_e = np.asarray(tr_he.data[:n_pts], dtype=float) * _pol_sign(tr_he.stats.channel)
+        w_z = np.asarray(tr_jz.data[:n_pts], dtype=float) * _pol_sign(tr_jz.stats.channel)
+        w_n = np.asarray(tr_jn.data[:n_pts], dtype=float) * _pol_sign(tr_jn.stats.channel)
+        w_e = np.asarray(tr_je.data[:n_pts], dtype=float) * _pol_sign(tr_je.stats.channel)
+
+        a_z_down = -a_z_up
+        a_r, a_t = rotate_ne_rt(a_n, a_e, baz)
+        w_r, w_t = rotate_ne_rt(w_n, w_e, baz)
+
+        if distance_km is None and "distance_km" in ev and ev["distance_km"] is not None:
+            distance_km = float(ev["distance_km"])
+        if distance_deg is None:
+            if "distance_deg" in ev and ev["distance_deg"] is not None:
+                distance_deg = float(ev["distance_deg"])
+            elif distance_km is not None:
+                distance_deg = float(kilometers2degrees(distance_km))
+        if depth_km is None:
+            if "depth_km" in ev and ev["depth_km"] is not None:
+                depth_km = float(ev["depth_km"])
+            elif "depth_km" in self.config and self.config["depth_km"] is not None:
+                depth_km = float(self.config["depth_km"])
+
+        phases_map: Dict[str, float] = {}
+        model_meta: Dict[str, object] = {
+            "p_slowness": np.nan,
+            "s_slowness": np.nan,
+            "p_apparent_velocity": np.nan,
+            "s_apparent_velocity": np.nan,
+            "p_incident_angle_deg": np.nan,
+            "p_incident_angle_range_deg": None,
+            "s_incident_angle_deg": np.nan,
+        }
+
+        if distance_deg is not None and depth_km is not None:
+            from obspy.taup import TauPyModel
+
+            r_earth_m = 6371.0e3
+            taup = TauPyModel(model=earth_model)
+            arrivals_all = {}
+            for ph in ("P", "pP", "PP", "S", "SS"):
+                arrs = taup.get_travel_times(
+                    source_depth_in_km=float(depth_km),
+                    distance_in_degree=float(distance_deg),
+                    phase_list=[ph],
+                )
+                if arrs:
+                    phases_map[ph] = float(arrs[0].time)
+                    arrivals_all[ph] = arrs
+
+            if "P" in arrivals_all:
+                p_obj = arrivals_all["P"][0]
+                p_mod = float(p_obj.ray_param) / r_earth_m
+                p_inc_list = [float(a.incident_angle) for a in arrivals_all["P"][:3]]
+                model_meta["p_slowness"] = p_mod
+                model_meta["p_apparent_velocity"] = (1.0 / p_mod) if p_mod > 0.0 else np.nan
+                model_meta["p_incident_angle_deg"] = float(p_obj.incident_angle)
+                model_meta["p_incident_angle_range_deg"] = (min(p_inc_list), max(p_inc_list))
+
+            if "S" in arrivals_all:
+                s_obj = arrivals_all["S"][0]
+                s_mod = float(s_obj.ray_param) / r_earth_m
+                model_meta["s_slowness"] = s_mod
+                model_meta["s_apparent_velocity"] = (1.0 / s_mod) if s_mod > 0.0 else np.nan
+                model_meta["s_incident_angle_deg"] = float(s_obj.incident_angle)
+
+        p_ref = float(p_arrival) if p_arrival is not None else phases_map.get("P", np.nan)
+        s_ref = float(s_arrival) if s_arrival is not None else phases_map.get("S", np.nan)
+        if not np.isfinite(p_ref) or not np.isfinite(s_ref):
+            raise ValueError(
+                "Could not resolve P and S arrival times. Provide (distance_deg/distance_km and depth_km) "
+                "or explicit (p_arrival and s_arrival) in seconds relative to origin_time."
+            )
+        phases_map.setdefault("P", p_ref)
+        phases_map.setdefault("S", s_ref)
+
+        p_start = p_ref + float(arrival_shift)
+        s_start = s_ref + float(arrival_shift)
+        mp = (times >= p_start) & (times <= p_start + float(p_win_sec))
+        ms = (times >= s_start) & (times <= s_start + float(s_win_sec))
+        if not np.any(mp):
+            raise ValueError(f"Direct-P window [{p_start:.1f}, {p_start + p_win_sec:.1f}] s lies outside stream.")
+        if not np.any(ms):
+            raise ValueError(f"Direct-S window [{s_start:.1f}, {s_start + s_win_sec:.1f}] s lies outside stream.")
+
+        # Direct-P analysis
+        p_slow = estimate_horizontal_slowness(
+            w_t[mp],
+            a_z_up[mp],
+            wave_system="psv",
+            acc_is_upward=True,
+            method=regression_method,
+            zero_intercept=zero_intercept,
+        )
+        p_pol = estimate_psv_polarization(a_z_up[mp], a_r[mp])
+        p_props = retrieve_p_wave_properties(
+            p_p=p_slow["slowness"],
+            apparent_polarization_deg=p_pol["angle_deg"],
+            vp_vs_ratio=vp_vs_ratio,
+            vp_local=vp_local,
+        )
+
+        # Direct-S (SV & SH) analysis
+        s_slow = estimate_horizontal_slowness(
+            w_t[ms],
+            a_z_up[ms],
+            wave_system="psv",
+            acc_is_upward=True,
+            method=regression_method,
+            zero_intercept=zero_intercept,
+        )
+        sh_slow = estimate_horizontal_slowness(
+            w_z[ms],
+            a_t[ms],
+            wave_system="sh",
+            method=regression_method,
+            zero_intercept=zero_intercept,
+        )
+        s_pol = estimate_psv_polarization(a_r[ms], a_z_down[ms])
+        s_props = retrieve_s_wave_properties(
+            p_s=s_slow["slowness"],
+            vs_crust=vs_crust,
+            vp_vs_ratio=vp_vs_ratio,
+            inc_s_model_deg=model_meta["s_incident_angle_deg"],
+        )
+        sh_sweep = evaluate_sh_backazimuth_sweep(
+            a_n=a_n[ms],
+            a_e=a_e[ms],
+            omega_dot_z=w_z[ms],
+            baz_ref=baz,
+            baz_step=baz_step,
+        )
+
+        # Upgoing (P, SV, SH) wavefield separation across full trace
+        decomp = decompose_free_surface_wavefield(
+            a_r=a_r,
+            a_t=a_t,
+            a_z_up=a_z_up,
+            omega_dot_t=w_t,
+            p=p_slow["slowness"],
+            vp=p_props["vp_eff"],
+            vs=p_props["vs_eff"],
+        )
+
+        results = {
+            "time": times,
+            "waveforms": {
+                "a_r": a_r,
+                "a_t": a_t,
+                "a_z_up": a_z_up,
+                "a_z_down": a_z_down,
+                "omega_dot_r": w_r,
+                "omega_dot_t": w_t,
+                "omega_dot_z": w_z,
+            },
+            "arrivals": {
+                "origin_time": t0,
+                "p_arrival": p_ref,
+                "s_arrival": s_ref,
+                "phases": phases_map,
+            },
+            "p_wave": {
+                "window_sec": (p_start, p_start + float(p_win_sec)),
+                "window_mask": mp,
+                "slowness": p_slow["slowness"],
+                "apparent_velocity": p_slow["apparent_velocity"],
+                "cc": p_slow["cc"],
+                "r_squared": p_slow["r_squared"],
+                "apparent_polarization_deg": p_pol["angle_deg"],
+                "polarization_slope": p_pol["slope"],
+                "rectilinearity": p_pol["rectilinearity"],
+                "theta_ps_deg": p_props["theta_ps_deg"],
+                "vs_eff": p_props["vs_eff"],
+                "vp_eff": p_props["vp_eff"],
+                "sv_down_vertical_fraction": p_props["sv_down_vertical_fraction"],
+                "theta_p_deg": p_props["theta_p_deg"],
+                "model_slowness": model_meta["p_slowness"],
+                "model_apparent_velocity": model_meta["p_apparent_velocity"],
+                "model_incident_angle_deg": model_meta["p_incident_angle_deg"],
+                "model_incident_angle_range_deg": model_meta["p_incident_angle_range_deg"],
+            },
+            "s_wave": {
+                "window_sec": (s_start, s_start + float(s_win_sec)),
+                "window_mask": ms,
+                "slowness": s_slow["slowness"],
+                "apparent_velocity": s_slow["apparent_velocity"],
+                "cc": s_slow["cc"],
+                "r_squared": s_slow["r_squared"],
+                "sh_slowness": sh_slow["slowness"],
+                "sh_apparent_velocity": sh_slow["apparent_velocity"],
+                "sh_cc": sh_slow["cc"],
+                "pca_angle_deg": s_pol["angle_deg"],
+                "pca_slope": s_pol["slope"],
+                "rectilinearity": s_pol["rectilinearity"],
+                "theta_s_deg": s_props["theta_s_deg"],
+                "critical_angle_deg": s_props["critical_angle_deg"],
+                "is_postcritical": s_props["is_postcritical"],
+                "vs_crust": s_props["vs_crust"],
+                "vs_from_model_inc": s_props["vs_from_model_inc"],
+                "model_slowness": model_meta["s_slowness"],
+                "model_apparent_velocity": model_meta["s_apparent_velocity"],
+                "model_incident_angle_deg": model_meta["s_incident_angle_deg"],
+            },
+            "decomposition": decomp,
+            "sh_sweep": sh_sweep,
+            "parameters": {
+                "baz": baz,
+                "distance_deg": distance_deg,
+                "distance_km": distance_km,
+                "depth_km": depth_km,
+                "arrival_shift": float(arrival_shift),
+                "p_win_sec": float(p_win_sec),
+                "s_win_sec": float(s_win_sec),
+                "vp_vs_ratio": float(vp_vs_ratio),
+                "vp_local": vp_local,
+                "vs_crust": float(vs_crust),
+                "earth_model": earth_model,
+                "regression_method": regression_method,
+                "zero_intercept": zero_intercept,
+                "raw": raw,
+            },
+        }
+
+        self.body_wave_results = results
+
+        if verbose:
+            p_r = results["p_wave"]
+            s_r = results["s_wave"]
+            print(
+                f"P-wave [{p_start:.1f}, {p_start + p_win_sec:.1f}] s: "
+                f"CC0={p_r['cc']:+.2f}, v_app^P={p_r['apparent_velocity']/1e3:.2f} km/s, "
+                f"theta_bar_P={p_r['apparent_polarization_deg']:.1f} deg, "
+                f"vs_eff={p_r['vs_eff']/1e3:.2f} km/s, theta_P={p_r['theta_p_deg']:.1f} deg"
+            )
+            print(
+                f"S-wave [{s_start:.1f}, {s_start + s_win_sec:.1f}] s: "
+                f"CC0={s_r['cc']:+.2f}, v_app^S={s_r['apparent_velocity']/1e3:.2f} km/s, "
+                f"6-DoF theta_S={s_r['theta_s_deg']:.1f} deg (3-C PCA={s_r['pca_angle_deg']:.1f} deg, "
+                f"post-critical={s_r['is_postcritical']}), SH CC0={s_r['sh_cc']:+.2f}"
+            )
+
         return results
 
     def compare_backazimuth_methods(self, Twin: float, Toverlap: float, baz_theo: float=None, 

@@ -2,6 +2,27 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.0.5] — 2026-12-16
+
+Bug-fix and feature release correcting right-hand-rule gravitational tilt removal, raw/processed stream masking consistency, ADR geometry conditioning diagnostics, and adding single-station 6-DoF body-wave analysis and visualization.
+
+### Tilt correction and stream masking
+
+- **`sixdegrees.correct_tilt`**: Fixed reversed right-hand-rule gravitational tilt signs (`a_{N,corr} = a_N - g·Θ_E`, `a_{E,corr} = a_E + g·Θ_N`) so Rayleigh-wave tilt leakage is subtracted rather than added. When `raw=True`, `self.st0` is now tilt-corrected from `self.st0`'s own `*JE`/`*JN` traces instead of subtracting filtered `self.st` traces. Stores `self.st_before_tilt` (kept synchronized across `trim`) for before/after waveform comparison.
+- **New plotting utility `sixdegrees.plots.plot_tilt_correction`**: 4-panel horizontal waveform and removed-tilt residual (`Δ = before - after`) plot with per-component RMS and percentage variance reduction metrics (demonstrated in `examples/XROMY_analysis_demo1.ipynb`).
+- **`sixdegrees.replace_values_in_window`**: When `raw=True`, applies masking to **both** `self.st` and `self.st0` (matching its docstring and `polarity_stream`/`correct_tilt`), instead of skipping `self.st`.
+- **`sixdegrees.compute_dispersion_curve`**: Added optional `raw: bool = True` parameter (default unchanged) so callers can pass `raw=False` to preserve glitch masking or tilt correction applied to `self.st`.
+
+### Array-derived rotation (ADR) and regression
+
+- **`seismicarray.compute_adr`**: Validates that at least 3 active 3-component stations are available and emits a `UserWarning` when active horizontal `(E, N)` station geometry is nearly collinear (2-D condition number `> 50`).
+- **`sixdegrees.utils.regression`**: Added optional `normalize: bool = False` flag to `_orthogonal_regression` and `regression` (default `False` preserves unscaled SVD compatibility with v1.0.4).
+
+### Single-station 6-DoF body-wave analysis
+
+- **New module `sixdegrees.utils.body_waves` & method `sixdegrees.compute_body_waves`**: Retrieves P- and S-wave horizontal slownesses (`p = -ω̇_T / a_{Z,up}` and `|ω̇_Z / a_T| = p_{SH}/2`), 3-C apparent P polarization (`θ̄_P = 2θ_{PS}`), wavelength-effective shear velocity `v_s^eff`, converted-`SV↓` fraction, refracted P incidence angle `θ_P`, post-critical SV ellipticity diagnostics, SH trial-backazimuth SV-leakage trade-offs, and free-surface upgoing `(P↑, SV↑, SH↑)` wavefield decomposition (automatically tracking `pol_dict` polarity state).
+- **New plotting module `sixdegrees.plots.plot_body_waves`**: Added `plot_body_wave_zoom` and `plot_body_wave_analysis`, plus example notebook `examples/XROMY_body_wave_demo.ipynb`.
+
 ## [1.0.4] — 2026-12-06
 
 Correctness release focused on 6-DoF backazimuth, phase velocity, ADR geometry, and supporting estimators. API surface is largely unchanged; several results (especially Love CCmax headings, velocities after derivative alignment, and KDE uncertainties) can differ from 1.0.3 on the same inputs.

@@ -29,15 +29,43 @@ def mad(data: np.ndarray, axis: Optional[int] = None) -> np.ndarray:
 
 
 def _orthogonal_regression(x: np.ndarray, y: np.ndarray,
-                           zero_intercept: bool = True) -> Tuple[float, float]:
+                           zero_intercept: bool = True,
+                           normalize: bool = False) -> Tuple[float, float]:
     """
     Total least squares via SVD. Replaces scipy.odr (deprecated).
 
-    Returns slope and intercept. Intercept is 0 when zero_intercept is True.
+    Parameters:
+    -----------
+    x, y : np.ndarray
+        1-D arrays of predictor and response observations.
+    zero_intercept : bool, optional
+        Fit line through the origin when True (default: True).
+    normalize : bool, optional
+        If True, standardize x and y scales prior to SVD and rescale the slope
+        back to physical units (scale-invariant orthogonal regression). Defaults
+        to False (unscaled SVD) for backward compatibility with previous releases.
+
+    Returns:
+    --------
+    Tuple[float, float]
+        (slope, intercept). Intercept is 0.0 when zero_intercept is True.
     """
     x = np.asarray(x, dtype=float).ravel()
     y = np.asarray(y, dtype=float).ravel()
     if zero_intercept:
+        if normalize:
+            sx = float(np.sqrt(np.mean(x ** 2)))
+            sy = float(np.sqrt(np.mean(y ** 2)))
+            if sx <= 0.0 or sy <= 0.0:
+                raise np.linalg.LinAlgError("Degenerate zero-variance input in orthogonal regression")
+            matrix = np.column_stack((x / sx, y / sy))
+            _, _, vt = np.linalg.svd(matrix, full_matrices=False)
+            normal = vt[-1]
+            if abs(normal[1]) < 1e-15:
+                raise np.linalg.LinAlgError("Orthogonal regression is vertical")
+            slope = float((-normal[0] / normal[1]) * (sy / sx))
+            return slope, 0.0
+
         # Line through the origin: normal is the last right singular vector of [x y].
         matrix = np.column_stack((x, y))
         _, _, vt = np.linalg.svd(matrix, full_matrices=False)
@@ -49,7 +77,23 @@ def _orthogonal_regression(x: np.ndarray, y: np.ndarray,
 
     x_mean = float(np.mean(x))
     y_mean = float(np.mean(y))
-    matrix = np.column_stack((x - x_mean, y - y_mean))
+    x0 = x - x_mean
+    y0 = y - y_mean
+    if normalize:
+        sx = float(np.std(x0))
+        sy = float(np.std(y0))
+        if sx <= 0.0 or sy <= 0.0:
+            raise np.linalg.LinAlgError("Degenerate zero-variance input in orthogonal regression")
+        matrix = np.column_stack((x0 / sx, y0 / sy))
+        _, _, vt = np.linalg.svd(matrix, full_matrices=False)
+        normal = vt[-1]
+        if abs(normal[1]) < 1e-15:
+            raise np.linalg.LinAlgError("Orthogonal regression is vertical")
+        slope = float((-normal[0] / normal[1]) * (sy / sx))
+        intercept = float(y_mean - slope * x_mean)
+        return slope, intercept
+
+    matrix = np.column_stack((x0, y0))
     _, _, vt = np.linalg.svd(matrix, full_matrices=False)
     normal = vt[-1]
     if abs(normal[1]) < 1e-15:
@@ -61,7 +105,8 @@ def _orthogonal_regression(x: np.ndarray, y: np.ndarray,
 
 def regression(x_data: np.ndarray, y_data: np.ndarray, method: str = "odr", 
                zero_intercept: bool = True, verbose: bool = False,
-               bootstrap: Optional[Dict] = None) -> Dict:
+               bootstrap: Optional[Dict] = None,
+               normalize: bool = False) -> Dict:
     """
     Perform regression analysis using various methods.
     
@@ -157,7 +202,8 @@ def regression(x_data: np.ndarray, y_data: np.ndarray, method: str = "odr",
                 boot_result = regression(
                     x_boot, y_boot, method=method, 
                     zero_intercept=zero_intercept, verbose=False,
-                    bootstrap=None  # Prevent recursive bootstrapping
+                    bootstrap=None,  # Prevent recursive bootstrapping
+                    normalize=normalize,
                 )
                 
                 # Collect all results, including NaN values (will be handled by nanmean/nanmedian)
@@ -216,7 +262,7 @@ def regression(x_data: np.ndarray, y_data: np.ndarray, method: str = "odr",
         if method.lower() == "odr":
             # Orthogonal / total least squares without scipy.odr
             slope, intercept = _orthogonal_regression(
-                x_clean, y_clean, zero_intercept=zero_intercept
+                x_clean, y_clean, zero_intercept=zero_intercept, normalize=normalize
             )
             result['slope'] = slope
             result['intercept'] = intercept

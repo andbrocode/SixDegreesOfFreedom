@@ -340,3 +340,25 @@ def test_compute_dispersion_curve_theoretical_baz_produces_results(dispersion_sd
         n_jobs=1,
     )
     assert len(results["frequency_bands"]) > 0
+
+
+def test_compute_dispersion_curve_raw_false_uses_processed_stream(dispersion_sd):
+    # Corrupt raw stream st0 with a huge glitch while keeping st clean
+    dispersion_sd.st = dispersion_sd.st0.copy()
+    dispersion_sd.st0.select(channel="BJZ")[0].data[100:200] = 1e6
+
+    res_clean = dispersion_sd.compute_dispersion_curve(
+        wave_type="love",
+        fmin=0.15,
+        fmax=0.3,
+        octave_fraction=3,
+        window_factor=1.0,
+        use_theoretical_baz=True,
+        cc_threshold=0.5,
+        raw=False,
+        verbose=False,
+        n_jobs=1,
+    )
+    assert res_clean["parameters"]["raw"] is False
+    assert res_clean["velocities"][0] == pytest.approx(3000.0, rel=0.05)
+

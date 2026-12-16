@@ -319,3 +319,225 @@ def test_copy_method_with_complex_data():
     original.event_info['magnitude'] = 7.0
     assert copied.event_info['magnitude'] == 6.5
     assert original.event_info['magnitude'] == 7.0
+
+
+def test_correct_tilt_cancels_rhr_gravitational_tilt():
+    """Verify correct_tilt subtracts RHR tilt (+g*Theta_E on N, -g*Theta_N on E) on st and st0."""
+    sr = 20.0
+    t = np.arange(0, 40.0, 1.0 / sr)
+    w = 2.0 * np.pi * 0.1
+    g = 9.81
+
+    # Analytical tilt angles and rotation rates: d(-cos(w*t)/w)/dt = sin(w*t), with Theta(0)=0
+    # Using Theta(t) = A * (1 - cos(w*t)) => dTheta/dt = A * w * sin(w*t), exact integral starts at 0
+    amp_e, amp_n = 2.0e-7, 1.5e-7
+    theta_e = amp_e * (1.0 - np.cos(w * t))
+    theta_n = amp_n * (1.0 - np.cos(w * t + 0.4))
+    omega_dot_e = amp_e * w * np.sin(w * t)
+    omega_dot_n = amp_n * (w * np.sin(w * t + 0.4))
+    # Match exact zero-initial-value integral of sin(w*t + phi)
+    theta_n = amp_n * (np.cos(0.4) - np.cos(w * t + 0.4))
+
+    true_an = 5.0e-6 * np.sin(w * t + 0.2)
+    true_ae = 4.0e-6 * np.cos(w * t - 0.1)
+
+    # Observed accelerometer data includes RHR gravitational tilt leakage:
+    # a_N_obs = a_N_true + g * Theta_E,  a_E_obs = a_E_true - g * Theta_N
+    obs_an = true_an + g * theta_e
+    obs_ae = true_ae - g * theta_n
+
+    def _build_stream(scale: float) -> Stream:
+        st = Stream()
+        for ch, arr in [
+            ("BHZ", np.zeros_like(t)),
+            ("BHN", scale * obs_an),
+            ("BHE", scale * obs_ae),
+            ("BJZ", np.zeros_like(t)),
+            ("BJN", scale * omega_dot_n),
+            ("BJE", scale * omega_dot_e),
+        ]:
+            tr = Trace(data=arr.copy())
+            tr.stats.sampling_rate = sr
+            tr.stats.starttime = UTCDateTime(2024, 1, 1)
+            tr.stats.network = "XX"
+            tr.stats.station = "TEST"
+            tr.stats.channel = ch
+            st += tr
+        return st
+
+    sd = sixdegrees({
+        "fdsn_client_rot": "IRIS",
+        "fdsn_client_tra": "IRIS",
+        "rot_seed": "XX.TEST..BJZ",
+        "tra_seed": "XX.TEST..BHZ",
+        "tbeg": "2024-01-01",
+        "tend": "2024-01-01T00:01:00",
+    })
+    sd.st = _build_stream(scale=1.0)
+    sd.st0 = _build_stream(scale=3.0)  # distinct amplitude on raw stream
+
+    sd.correct_tilt(g=g, raw=True, data_type="acceleration")
+
+    np.testing.assert_allclose(sd.st.select(channel="BHN")[0].data, true_an, rtol=1e-2, atol=5e-9)
+    np.testing.assert_allclose(sd.st.select(channel="BHE")[0].data, true_ae, rtol=1e-2, atol=5e-9)
+    np.testing.assert_allclose(sd.st0.select(channel="BHN")[0].data, 3.0 * true_an, rtol=1e-2, atol=1.5e-8)
+    np.testing.assert_allclose(sd.st0.select(channel="BHE")[0].data, 3.0 * true_ae, rtol=1e-2, atol=1.5e-8)
+
+
+def test_replace_values_in_window_raw_updates_both_streams():
+    """Verify replace_values_in_window(..., raw=True) masks both st and st0."""
+    t0 = UTCDateTime("2024-01-01T00:00:00")
+    sd = sixdegrees({
+        "fdsn_client_rot": "IRIS",
+        "fdsn_client_tra": "IRIS",
+        "rot_seed": "XX.TEST..BJZ",
+        "tra_seed": "XX.TEST..BHZ",
+        "tbeg": "2024-01-01T00:00:00",
+        "tend": "2024-01-01T00:01:00",
+    })
+
+    def _mk_stream():
+        tr = Trace(data=np.ones(60, dtype=float))
+        tr.stats.starttime = t0
+        tr.stats.sampling_rate = 1.0
+        tr.stats.network = "XX"
+        tr.stats.station = "TEST"
+        tr.stats.channel = "BJZ"
+        return Stream([tr])
+
+    sd.st = _mk_stream()
+    sd.st0 = _mk_stream()
+
+    # raw=False modifies st only
+    sd.replace_values_in_window(t0 + 5, t0 + 10, value=0.0, channel_list=["BJZ"], raw=False)
+    assert np.all(sd.st[0].data[5:11] == 0.0)
+    assert np.all(sd.st0[0].data[5:11] == 1.0)
+
+    # raw=True modifies BOTH st and st0
+    sd.replace_values_in_window(t0 + 20, t0 + 25, value=-9.0, channel_list=["BJZ"], raw=True)
+    assert np.all(sd.st[0].data[20:26] == -9.0)
+    assert np.all(sd.st0[0].data[20:26] == -9.0)
+
+
+def test_orthogonal_regression_unscaled_default_and_normalized():
+    """Verify normalize=False preserves legacy SVD TLS while normalize=True is scale-invariant."""
+    from sixdegrees.utils.regression import _orthogonal_regression, regression
+
+    rng = np.random.default_rng(42)
+    s = np.sin(np.linspace(0, 8 * np.pi, 400))
+    # Realistic 6-DoF scales: x ~ 1e-9 rad/s, y ~ 3e-6 m/s^2 (true slope = 3000)
+    x_si = 1e-9 * (s + 0.25 * rng.standard_normal(len(s)))
+    y_si = 3000.0 * (1e-9 * s) + 1e-7 * rng.standard_normal(len(s))
+
+    # Rescaled to nrad/s and um/s^2 (slope in km/s = 3.0 -> *1e3 = 3000)
+    x_disp = x_si * 1e9
+    y_disp = y_si * 1e6
+
+    # Default normalize=False keeps legacy unscaled SVD
+    slope_default, _ = _orthogonal_regression(x_si, y_si, zero_intercept=True)
+    reg_default = regression(x_si, y_si, method="odr", zero_intercept=True)
+    assert reg_default["slope"] == pytest.approx(slope_default, rel=1e-12)
+
+    # normalize=True is strictly invariant under unit rescaling
+    slope_norm_si, _ = _orthogonal_regression(x_si, y_si, zero_intercept=True, normalize=True)
+    slope_norm_disp, _ = _orthogonal_regression(x_disp, y_disp, zero_intercept=True, normalize=True)
+    assert slope_norm_si == pytest.approx(slope_norm_disp * 1e3, rel=1e-12)
+
+
+def test_seismicarray_adr_collinearity_warning():
+    """Verify compute_adr warns on nearly collinear 3-station horizontal geometry."""
+    from sixdegrees.seismicarray import seismicarray
+
+    arr = seismicarray.__new__(seismicarray)
+    arr.stations = ["XX.REF", "XX.ST1", "XX.ST2"]
+    arr.failed_stations = []
+    arr.reference_station = "XX.REF"
+    arr.station_coordinates = {
+        "XX.REF": {"latitude": 48.0000, "longitude": 11.0000, "elevation": 500.0},
+        "XX.ST1": {"latitude": 48.0100, "longitude": 11.0100, "elevation": 505.0},
+        "XX.ST2": {"latitude": 48.0200, "longitude": 11.0201, "elevation": 510.0},
+    }
+    arr.adr_parameters = {"vp": 5000.0, "vs": 3000.0, "sigmau": 1e-7}
+    arr.rot_stream = Stream()
+    arr.combined_stream = Stream()
+
+    st = Stream()
+    for sta in ("REF", "ST1", "ST2"):
+        for ch in ("BHZ", "BHN", "BHE"):
+            tr = Trace(data=1e-6 * np.sin(np.linspace(0, 4 * np.pi, 100)))
+            tr.stats.network = "XX"
+            tr.stats.station = sta
+            tr.stats.channel = ch
+            tr.stats.sampling_rate = 10.0
+            tr.stats.starttime = UTCDateTime(2024, 1, 1)
+            st += tr
+    arr.stream = st
+
+    with pytest.warns(UserWarning, match="nearly collinear"):
+        rot_st = arr.compute_adr(output=True)
+    assert len(rot_st) == 3
+
+
+def test_plot_tilt_correction_modes():
+    """Verify plot_tilt_correction works after correct_tilt(), on uncorrected sd, and with explicit streams."""
+    import matplotlib
+    matplotlib.use("Agg")
+    from matplotlib.figure import Figure
+    from sixdegrees.plots import plot_tilt_correction
+
+    sr = 10.0
+    t = np.arange(0, 30.0, 1.0 / sr)
+    w = 2.0 * np.pi * 0.1
+    g = 9.81
+    theta_e = 2.0e-7 * (1.0 - np.cos(w * t))
+    theta_n = 1.5e-7 * (1.0 - np.cos(w * t))
+
+    st = Stream()
+    for ch, arr in [
+        ("BHZ", np.zeros_like(t)),
+        ("BHN", 4.0e-6 * np.sin(w * t) + g * theta_e),
+        ("BHE", 3.0e-6 * np.cos(w * t) - g * theta_n),
+        ("BJZ", np.zeros_like(t)),
+        ("BJN", 1.5e-7 * w * np.sin(w * t)),
+        ("BJE", 2.0e-7 * w * np.sin(w * t)),
+    ]:
+        tr = Trace(data=arr.copy())
+        tr.stats.sampling_rate = sr
+        tr.stats.starttime = UTCDateTime(2024, 1, 1)
+        tr.stats.network = "XX"
+        tr.stats.station = "ROMY"
+        tr.stats.channel = ch
+        st += tr
+
+    sd = sixdegrees({
+        "fdsn_client_rot": "IRIS",
+        "fdsn_client_tra": "IRIS",
+        "rot_seed": "XX.ROMY..BJZ",
+        "tra_seed": "XX.ROMY..BHZ",
+        "tbeg": "2024-01-01",
+        "tend": "2024-01-01T00:00:30",
+        "fmin": 0.01,
+        "fmax": 0.2,
+    })
+    sd.st = st.copy()
+    sd.st0 = st.copy()
+    sd.fmin, sd.fmax = 0.01, 0.2
+
+    # Mode 1: preview on uncorrected sd without mutating sd.st
+    bhn_orig = sd.st.select(channel="BHN")[0].data.copy()
+    fig1 = plot_tilt_correction(sd_object=sd, apply_correction=False)
+    assert isinstance(fig1, Figure)
+    assert len(fig1.axes) == 4
+    np.testing.assert_array_equal(sd.st.select(channel="BHN")[0].data, bhn_orig)
+
+    # Mode 2: after calling sd.correct_tilt() (uses sd.st_before_tilt)
+    sd.correct_tilt(g=g)
+    assert sd.st_before_tilt is not None
+    fig2 = plot_tilt_correction(sd_object=sd)
+    assert isinstance(fig2, Figure)
+    assert len(fig2.axes) == 4
+
+    # Mode 3: explicit st_before and st_after
+    fig3 = plot_tilt_correction(st_before=sd.st_before_tilt, st_after=sd.st, time_unit="sec")
+    assert isinstance(fig3, Figure)
+

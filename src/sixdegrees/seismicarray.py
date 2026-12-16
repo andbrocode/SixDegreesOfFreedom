@@ -1325,6 +1325,26 @@ class seismicarray:
                 "ADR coordinate rows do not match the stations used in the seismograms"
             )
 
+        if len(valid_stations) < 3:
+            raise ValueError(
+                f"ADR computation requires at least 3 valid 3-component stations, got {len(valid_stations)}"
+            )
+
+        # Warn if active horizontal array geometry (E, N) is nearly collinear
+        xy_centered = coordinates[:, :2] - np.mean(coordinates[:, :2], axis=0)
+        svals_xy = np.linalg.svd(xy_centered, compute_uv=False)
+        cond_xy = float(svals_xy[0] / svals_xy[1]) if (len(svals_xy) >= 2 and svals_xy[1] > 0.0) else np.inf
+        if cond_xy > 50.0:
+            import warnings
+            msg = (
+                f"Active ADR array geometry ({len(valid_stations)} stations: {valid_stations}) is nearly "
+                f"collinear in horizontal (E, N) coordinates (2-D condition number = {cond_xy:.1f} > 50); "
+                "cross-line spatial gradients may be ill-conditioned."
+            )
+            warnings.warn(msg, UserWarning, stacklevel=2)
+            if verbose:
+                print(f" -> WARNING: {msg}")
+
         # Compute ADR
         try:
             if verbose:

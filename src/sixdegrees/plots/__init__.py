@@ -18,6 +18,11 @@ from .plot_dispersion_traces import (
     plot_dispersion_traces_with_broadband,
 )
 from .plot_dispersion_curves import plot_dispersion_curves
+from .plot_body_waves import (
+    plot_body_wave_analysis,
+    plot_body_wave_zoom,
+)
+from .plot_tilt_correction import plot_tilt_correction
 
 __all__ = [
     'animate_waveforms', 
@@ -34,6 +39,9 @@ __all__ = [
     'plot_dispersion_traces',
     'plot_dispersion_traces_with_broadband',
     'plot_dispersion_curves',
+    'plot_body_wave_zoom',
+    'plot_body_wave_analysis',
+    'plot_tilt_correction',
     'plot_filtered_traces_frequency_bands',
     'plot_filtered_traces_frequency_bands_optimized',
     'plot_dispersion'

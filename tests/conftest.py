@@ -3,10 +3,13 @@ Shared test fixtures and configuration for sixdegrees tests.
 """
 
 import os
+import sys
 import pytest
 import numpy as np
 from obspy import UTCDateTime, Stream, Trace
 import yaml
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src")))
 
 @pytest.fixture
 def sample_config():
