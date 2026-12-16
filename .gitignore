@@ -1,6 +1,9 @@
 # exclude all caches
 __pycache__/
 
+# local notebook comparison runs
+tmp/
+
 # exclude figures
 figures/
 

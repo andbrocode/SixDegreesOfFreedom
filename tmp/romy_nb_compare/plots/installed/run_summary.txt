@@ -1,5 +1,0 @@
-label=installed
-figures=14
-errors=0
-executed_notebook=/home/andbro/cursorfiles/sixdegrees/tmp/romy_nb_compare/workdir/XROMY_analysis_demo1_installed_executed.ipynb
-no cell exceptions

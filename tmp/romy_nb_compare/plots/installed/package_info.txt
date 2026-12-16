@@ -1,5 +1,0 @@
-label=installed
-sixdegrees_file=/home/andbro/anaconda3/envs/sixdegrees/lib/python3.10/site-packages/sixdegrees/__init__.py
-sixdegrees_version=1.0.3
-python=/home/andbro/anaconda3/envs/sixdegrees/bin/python
-sys_path_head=['/home/andbro/cursorfiles/sixdegrees/tmp/romy_nb_compare', '/home/andbro/anaconda3/envs/sixdegrees/lib/python310.zip', '/home/andbro/anaconda3/envs/sixdegrees/lib/python3.10', '/home/andbro/anaconda3/envs/sixdegrees/lib/python3.10/lib-dynload', '/home/andbro/anaconda3/envs/sixdegrees/lib/python3.10/site-packages']
