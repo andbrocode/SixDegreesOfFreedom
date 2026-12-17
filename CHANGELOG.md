@@ -6,8 +6,9 @@ All notable changes to this project are documented in this file.
 
 Bug-fix and feature release correcting right-hand-rule gravitational tilt removal, raw/processed stream masking consistency, ADR geometry conditioning diagnostics, and adding single-station 6-DoF body-wave analysis and visualization.
 
-### Tilt correction and stream masking
+### Tilt correction, backazimuth thresholding, and stream masking
 
+- **`sixdegrees.compute_backazimuth` & `optimize_parameters`**: Kept transverse-power-weighted ranking (`raw_cc × transverse_fraction`) to break the ±90° plateau in `CCmax`, while storing the true zero-lag Pearson correlation `raw_cc` in `cc_max`, `cc_mid`, and `cc_optimal`. Previously, capping stored correlations at `min(|raw_cc|, transverse_fraction)` discarded high-coherence Love-wave windows whenever co-arriving Rayleigh radial motion lowered `P_{a_T}/(P_{a_R}+P_{a_T})` below `cc_threshold`.
 - **`sixdegrees.correct_tilt`**: Fixed reversed right-hand-rule gravitational tilt signs (`a_{N,corr} = a_N - g·Θ_E`, `a_{E,corr} = a_E + g·Θ_N`) so Rayleigh-wave tilt leakage is subtracted rather than added. When `raw=True`, `self.st0` is now tilt-corrected from `self.st0`'s own `*JE`/`*JN` traces instead of subtracting filtered `self.st` traces. Stores `self.st_before_tilt` (kept synchronized across `trim`) for before/after waveform comparison.
 - **New plotting utility `sixdegrees.plots.plot_tilt_correction`**: 4-panel horizontal waveform and removed-tilt residual (`Δ = before - after`) plot with per-component RMS and percentage variance reduction metrics (demonstrated in `examples/XROMY_analysis_demo1.ipynb`).
 - **`sixdegrees.replace_values_in_window`**: When `raw=True`, applies masking to **both** `self.st` and `self.st0` (matching its docstring and `polarity_stream`/`correct_tilt`), instead of skipping `self.st`.

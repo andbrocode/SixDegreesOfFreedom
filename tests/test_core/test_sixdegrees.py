@@ -541,3 +541,70 @@ def test_plot_tilt_correction_modes():
     fig3 = plot_tilt_correction(st_before=sd.st_before_tilt, st_after=sd.st, time_unit="sec")
     assert isinstance(fig3, Figure)
 
+
+def test_love_backazimuth_cc_not_capped_by_coarriving_rayleigh():
+    """Verify co-arriving radial Rayleigh energy does not cap Love cc_mid/cc_max below cc_threshold."""
+    from obspy.signal.rotate import rotate_ne_rt
+
+    sr = 10.0
+    t = np.arange(0.0, 120.0, 1.0 / sr)
+    baz_true = 228.0
+    c_love = 3800.0
+
+    # Love wave on T (0.05 Hz) + stronger orthogonal Rayleigh radial motion on R (0.10 Hz)
+    # => transverse_fraction = P_T / (P_R + P_T) ~ 1 / (1 + 2.25) ~ 0.31 << 0.8
+    a_t_true = 1.0e-5 * np.sin(2.0 * np.pi * 0.05 * t)
+    a_r_rayleigh = 1.5e-5 * np.cos(2.0 * np.pi * 0.10 * t)
+    rot_z = a_t_true / (2.0 * c_love)
+
+    b_rad = np.deg2rad(baz_true)
+    a_n = -a_r_rayleigh * np.cos(b_rad) + a_t_true * np.sin(b_rad)
+    a_e = -a_r_rayleigh * np.sin(b_rad) - a_t_true * np.cos(b_rad)
+
+    st = Stream()
+    for ch, arr in [
+        ("BHZ", a_r_rayleigh),
+        ("BHN", a_n),
+        ("BHE", a_e),
+        ("BJZ", rot_z),
+        ("BJN", np.zeros_like(t)),
+        ("BJE", np.zeros_like(t)),
+    ]:
+        tr = Trace(data=arr.astype(np.float64))
+        tr.stats.sampling_rate = sr
+        tr.stats.starttime = UTCDateTime(2024, 1, 1)
+        tr.stats.network = "XX"
+        tr.stats.station = "ROMY"
+        tr.stats.channel = ch
+        st += tr
+
+    sd = sixdegrees({
+        "fdsn_client_rot": "IRIS",
+        "fdsn_client_tra": "IRIS",
+        "rot_seed": "XX.ROMY..BJZ",
+        "tra_seed": "XX.ROMY..BHZ",
+        "tbeg": "2024-01-01T00:00:00",
+        "tend": "2024-01-01T00:02:00",
+        "station_lat": 48.1629,
+        "station_lon": 11.2755,
+    })
+    sd.st0 = st.copy()
+    sd.st = st.copy()
+    sd.sampling_rate = sr
+
+    res = sd.compute_backazimuth(
+        wave_type="love",
+        baz_step=1,
+        baz_win_sec=60.0,
+        baz_win_overlap=0.5,
+        out=True,
+        cc_method="both",
+    )
+    hr, ht = rotate_ne_rt(a_n, a_e, baz_true)
+    t_frac = float(np.dot(ht, ht) / (np.dot(hr, hr) + np.dot(ht, ht)))
+    assert t_frac < 0.4  # radial Rayleigh dominates total horizontal power
+    assert np.all(res["cc_mid"] > 0.95)
+    assert np.all(np.abs(res["baz_mid"] - baz_true) <= 3.0)
+    assert np.all(res["cc_max"] > 0.85)
+
+

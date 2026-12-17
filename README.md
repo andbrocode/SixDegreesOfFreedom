@@ -233,6 +233,7 @@ See individual workflow README files for detailed usage instructions.
 
 Bug-fix and feature release for dynamic tilt correction, stream masking, ADR geometry checks, and single-station 6-DoF body-wave analysis. Full notes: [`CHANGELOG.md`](CHANGELOG.md).
 
+- **Love-wave backazimuth `cc_threshold`**: Kept transverse-power ranking for `CCmax` azimuth selection while storing the true zero-lag Pearson correlation `raw_cc` in `cc_mid`, `cc_max`, and `cc_optimal`, preventing co-arriving Rayleigh radial motion from suppressing valid Love-wave picks below `cc_threshold`
 - **Dynamic tilt correction & `plot_tilt_correction`**: Fixed right-hand-rule gravitational tilt signs (`a_N - g·Θ_E`, `a_E + g·Θ_N`) and `raw=True` stream handling in `correct_tilt()`; added `plot_tilt_correction` for horizontal before/after waveform, tilt-residual (`Δ`), RMS, and variance-reduction comparisons (shown in `examples/XROMY_analysis_demo1.ipynb`)
 - **Single-station 6-DoF body-wave analysis**: Added `sixdegrees.compute_body_waves`, `sixdegrees.utils.body_waves`, `plot_body_wave_zoom`, `plot_body_wave_analysis`, and `examples/XROMY_body_wave_demo.ipynb` for P/S horizontal slowness retrieval, refracted P incidence angle, post-critical SV ellipticity diagnostics, and free-surface upgoing `(P, SV, SH)` wavefield separation
 - **Stream masking & dispersion**: `replace_values_in_window(..., raw=True)` now masks both `st` and `st0`; `compute_dispersion_curve` accepts `raw: bool = True` (`raw=False` preserves preprocessed `st`)

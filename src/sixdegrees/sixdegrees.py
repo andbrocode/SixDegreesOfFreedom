@@ -1721,8 +1721,8 @@ class sixdegrees():
                 acc_z_win = acc_z[i1:i2]
                 
                 # Same NE->RT convention as the velocity step (ObsPy rotate_ne_rt).
-                # Rank by CC × transverse-power. Store the correlation-scaled
-                # score so cc_threshold matches the CCmid correlation cutoff.
+                # Rank trial azimuths by CC × transverse-power fraction to break the
+                # +-90 deg plateau, then store the true Pearson correlation at max_idx.
                 raw_cc = np.empty(len(baz_values))
                 scores = np.empty(len(baz_values))
                 weights = np.empty(len(baz_values))
@@ -1755,9 +1755,7 @@ class sixdegrees():
                 
                 max_idx = np.argmax(scores)
                 baz_optimal[win_idx] = baz_values[max_idx]
-                cc_optimal[win_idx] = correlation_scaled_score(
-                    raw_cc[max_idx], weights[max_idx]
-                )
+                cc_optimal[win_idx] = float(raw_cc[max_idx])
             
             return {
                 'frequency': {'min': fl, 'max': fu, 'center': fc},
@@ -2520,11 +2518,12 @@ class sixdegrees():
             Returns ``(raw_cc, search_score, transverse_fraction)``.
 
             On a linearly polarized wave, ``raw_cc`` is ±1 over a ±90°
-            half-plane, so ``max`` ranks by
+            half-plane, so ``max`` ranks trial azimuths by
             ``search_score = raw_cc × transverse_fraction``. The value stored
-            for the threshold is ``correlation_scaled_score``, which is on
-            the same scale as the raw correlation used for ``mid``.
-            Zero-crossings stay on ``raw_cc``.
+            for ``cc_threshold`` filtering in both ``cc_max`` and ``cc_mid``
+            is the true zero-lag Pearson correlation ``raw_cc`` at the selected
+            backazimuth (avoiding downward bias on Love waves when co-arriving
+            Rayleigh radial acceleration lowers ``transverse_fraction``).
             """
             try:
                 backazimuth_val = float(backazimuth_val) % 360.0
@@ -2879,31 +2878,27 @@ class sixdegrees():
                         # Create fine search backazimuths using helper function
                         fine_backazimuths = _get_fine_grid(best_coarse_baz, search_range, baz_step)
 
-                        # Fine search: rank by score, store the correlation-scaled score
+                        # Fine search: rank by transverse-weighted score, store raw Pearson CC
                         fine_raw = []
                         fine_scores = []
-                        fine_weights = []
                         for fine_baz in fine_backazimuths:
-                            raw_cc, score, weight = _compute_correlation_for_baz(
+                            raw_cc, score, _weight = _compute_correlation_for_baz(
                                 fine_baz, idx1, idx2, wave_type, ACC, ROT
                             )
                             fine_raw.append(raw_cc)
                             fine_scores.append(score)
-                            fine_weights.append(weight)
 
                         best_fine_idx = np.argmax(fine_scores)
                         best_fine_baz = fine_backazimuths[best_fine_idx]
                         best_fine_cc = fine_raw[best_fine_idx]
 
-                        # Store max result. The mesh keeps the raw correlation.
+                        # Store max result. Both the mesh and maxcorr keep the raw correlation.
                         final_idx = np.argmin(np.abs(final_backazimuths - best_fine_baz))
                         if final_idx < len(final_backazimuths) and i_win < corrbaz.shape[1]:
                             corrbaz[final_idx, i_win] = best_fine_cc
 
                         maxbaz[i_win] = float(best_fine_baz) % 360.0
-                        maxcorr[i_win] = correlation_scaled_score(
-                            best_fine_cc, fine_weights[best_fine_idx]
-                        )
+                        maxcorr[i_win] = float(best_fine_cc)
                 
                     except Exception as e:
                         print(f"Error in max calculation: {e}")
@@ -2957,12 +2952,10 @@ class sixdegrees():
                         # handle wrap-around
                         baz_mid = baz_mid % 360
 
-                        # Correlation-scaled score at the mid azimuth. Zero crossings
-                        # above used the raw correlation.
-                        cc_mid, _score, weight_mid = _compute_correlation_for_baz(
+                        # Store true zero-lag Pearson correlation at the mid azimuth
+                        cc_mid, _score, _weight_mid = _compute_correlation_for_baz(
                             baz_mid, idx1, idx2, wave_type, ACC, ROT
                         )
-                        cc_mid = correlation_scaled_score(cc_mid, weight_mid)
 
                         # Normalize to 0-360
                         if baz_mid < 0:
