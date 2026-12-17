@@ -167,7 +167,7 @@ class sixdegrees():
         self.tunit = conf.get('tunit', r"m/s$^2$")
         
         # define mu symbol
-        self.mu = "$\mu$"
+        self.mu = r"$\mu$"
 
         # polarity dictionary
         self.pol_applied = False
@@ -1886,7 +1886,7 @@ class sixdegrees():
                     zero_intercept=True
                 )
 
-            return vel_result['slope']
+            return abs(vel_result['slope'])
 
         with ThreadPoolExecutor() as executor:
             final_velocities = np.array(
@@ -3140,7 +3140,7 @@ class sixdegrees():
                         zero_intercept=True,
                         verbose=False
                     )
-                    velocities[i] = reg_result['slope']
+                    velocities[i] = abs(reg_result['slope'])
                 elif wave_type.lower() == 'rayleigh':
                     # get velocity from amplitude ratio via regression
                     # if method.lower() == 'odr':
@@ -3154,7 +3154,7 @@ class sixdegrees():
                         zero_intercept=True,
                         verbose=False
                     )
-                    velocities[i] = reg_result['slope']
+                    velocities[i] = abs(reg_result['slope'])
                 else:
                     raise ValueError(f"Invalid wave type: {wave_type}. Use 'love' or 'rayleigh'")
             
@@ -3846,7 +3846,7 @@ class sixdegrees():
                             zero_intercept=zero_intercept,
                             verbose=False
                         )
-                        velocities[i] = reg_result['slope']
+                        velocities[i] = abs(reg_result['slope'])
                     elif wave_type.lower() == 'rayleigh':
                         reg_result = self.regression(
                             rot_t,
@@ -3855,7 +3855,7 @@ class sixdegrees():
                             zero_intercept=zero_intercept,
                             verbose=False
                         )
-                        velocities[i] = reg_result['slope']
+                        velocities[i] = abs(reg_result['slope'])
                     else:
                         raise ValueError(f"Invalid wave type: {wave_type}. Use 'love' or 'rayleigh'")
                     
@@ -5315,7 +5315,7 @@ class sixdegrees():
             if reg_results['r_squared'] < r_squared_threshold:
                 velocities[i] = np.nan
             else:
-                velocities[i] = reg_results['slope']
+                velocities[i] = abs(reg_results['slope'])
 
         baz_theo = None
         info = getattr(self, 'event_info', None)

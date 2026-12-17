@@ -114,11 +114,11 @@ def plot_event_overview(sd, baz_results: Dict, velocity_results: Dict,
     if data_type.lower() == "velocity":
         # Velocity mode: rotation (rad) and velocity (m/s)
         if unitscale == "nano":
-            rot_unit = f"nrad"
-            tra_unit = f"$\mu$m/s"
+            rot_unit = "nrad"
+            tra_unit = r"$\mu$m/s"
         elif unitscale == "micro":
-            rot_unit = f"$\mu$rad"
-            tra_unit = f"mm/s"
+            rot_unit = r"$\mu$rad"
+            tra_unit = "mm/s"
         else:
             raise ValueError(f"Invalid unitscale: {unitscale}")
         rot_label_prefix = "ANG"
@@ -128,11 +128,11 @@ def plot_event_overview(sd, baz_results: Dict, velocity_results: Dict,
     else:
         # Acceleration mode (default): rotation rate (rad/s) and acceleration (m/s²)
         if unitscale == "nano":
-            rot_unit = f"nrad/s"
-            tra_unit = f"$\mu$m/s$^2$"
+            rot_unit = "nrad/s"
+            tra_unit = r"$\mu$m/s$^2$"
         elif unitscale == "micro":
-            rot_unit = f"$\mu$rad/s"
-            tra_unit = f"mm/s$^2$"
+            rot_unit = r"$\mu$rad/s"
+            tra_unit = r"mm/s$^2$"
         else:
             raise ValueError(f"Invalid unitscale: {unitscale}")
         rot_label_prefix = "ROT"

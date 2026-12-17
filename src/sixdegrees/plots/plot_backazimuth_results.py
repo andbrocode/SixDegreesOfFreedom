@@ -67,21 +67,21 @@ def plot_backazimuth_results(sd, baz_results: Dict, wave_type: str='love',
     if data_type.lower() == "velocity":
         # Velocity mode: rotation (rad) and velocity (m/s)
         if unitscale == 'nano':
-            rot_scale, rot_unit = 1e9, f"nrad"
-            trans_scale, trans_unit = 1e6, f"$\mu$m/s"
+            rot_scale, rot_unit = 1e9, "nrad"
+            trans_scale, trans_unit = 1e6, r"$\mu$m/s"
         elif unitscale == 'micro':
-            rot_scale, rot_unit = 1e6, f"$\mu$rad"
-            trans_scale, trans_unit = 1e3, f"mm/s"
+            rot_scale, rot_unit = 1e6, r"$\mu$rad"
+            trans_scale, trans_unit = 1e3, "mm/s"
         rot_label = "Angle"
         tra_label = "Velocity"
     else:
         # Acceleration mode (default): rotation rate (rad/s) and acceleration (m/s²)
         if unitscale == 'nano':
-            rot_scale, rot_unit = 1e9, f"nrad/s"
-            trans_scale, trans_unit = 1e6, f"$\mu$m/s$^2$"
+            rot_scale, rot_unit = 1e9, "nrad/s"
+            trans_scale, trans_unit = 1e6, r"$\mu$m/s$^2$"
         elif unitscale == 'micro':
-            rot_scale, rot_unit = 1e6, f"$\mu$rad/s"
-            trans_scale, trans_unit = 1e3, f"mm/s$^2$"
+            rot_scale, rot_unit = 1e6, r"$\mu$rad/s"
+            trans_scale, trans_unit = 1e3, r"mm/s$^2$"
         rot_label = "Rotation rate"
         tra_label = "Acceleration"
 

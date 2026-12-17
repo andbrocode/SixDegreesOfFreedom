@@ -1,5 +1,8 @@
 # exclude all caches
 __pycache__/
+build/
+dist/
+*.egg-info/
 
 # local notebook comparison runs
 tmp/

@@ -608,3 +608,64 @@ def test_love_backazimuth_cc_not_capped_by_coarriving_rayleigh():
     assert np.all(res["cc_max"] > 0.85)
 
 
+def test_rayleigh_compute_velocities_positive_without_hz_flip_and_plots_exports():
+    """Ensure Rayleigh compute_velocities returns positive speed even when HZ is upward (+1)."""
+    import sixdegrees.plots as sd_plots
+    from obspy.signal.rotate import rotate_ne_rt
+
+    for sym in sd_plots.__all__:
+        assert hasattr(sd_plots, sym), f"Missing export in sixdegrees.plots.__all__: {sym}"
+
+    sr = 10.0
+    t = np.arange(0.0, 90.0, 1.0 / sr)
+    baz_true = 140.0
+    c_rayleigh = 3500.0
+    # Upward vertical acceleration a_{Z,up}; free-surface traction gives omega_dot_T = -a_{Z,up} / c_R
+    a_z_up = 2.0e-5 * np.sin(2.0 * np.pi * 0.08 * t)
+    w_t = -a_z_up / c_rayleigh
+    b_rad = np.deg2rad(baz_true)
+    w_n = w_t * np.sin(b_rad)
+    w_e = -w_t * np.cos(b_rad)
+
+    st = Stream()
+    for ch, arr in [
+        ("BHZ", a_z_up),
+        ("BHN", np.zeros_like(t)),
+        ("BHE", np.zeros_like(t)),
+        ("BJZ", np.zeros_like(t)),
+        ("BJN", w_n),
+        ("BJE", w_e),
+    ]:
+        tr = Trace(data=arr.astype(np.float64))
+        tr.stats.sampling_rate = sr
+        tr.stats.starttime = UTCDateTime(2024, 1, 1)
+        tr.stats.network = "XX"
+        tr.stats.station = "ROMY"
+        tr.stats.channel = ch
+        st += tr
+
+    sd = sixdegrees({
+        "fdsn_client_rot": "IRIS",
+        "fdsn_client_tra": "IRIS",
+        "rot_seed": "XX.ROMY..BJZ",
+        "tra_seed": "XX.ROMY..BHZ",
+        "tbeg": "2024-01-01T00:00:00",
+        "tend": "2024-01-01T00:01:30",
+    })
+    sd.st0 = st.copy()
+    sd.st = st.copy()
+    sd.sampling_rate = sr
+    sd.fmin, sd.fmax = 0.05, 0.2
+
+    vel = sd.compute_velocities(
+        wave_type="rayleigh",
+        win_time_s=30.0,
+        overlap=0.5,
+        cc_threshold=0.8,
+        baz=baz_true,
+        method="odr",
+    )
+    assert np.all(vel["velocity"] == pytest.approx(c_rayleigh, rel=1e-4))
+
+
+

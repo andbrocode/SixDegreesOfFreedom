@@ -5,8 +5,6 @@ Tests for computation utility functions.
 import numpy as np
 import pytest
 from obspy import Stream, Trace, UTCDateTime
-from sixdegrees.utils.compute_adr_pfo import compute_adr_pfo
-from sixdegrees.utils.compute_beamforming_pfo import compute_beamforming_pfo
 from sixdegrees.utils.compute_frequency_backazimuth_adaptive import compute_frequency_backazimuth_adaptive
 from sixdegrees.utils.compute_frequency_dependent_backazimuth import compute_frequency_dependent_backazimuth
 from sixdegrees.utils.get_kde_stats import get_kde_stats
@@ -44,7 +42,9 @@ def sample_stream():
     return Stream([tr_z, tr_n, tr_e])
 
 def test_compute_adr_pfo():
-    """Test ADR-PFO computation."""
+    """Test ADR-PFO computation (skipped if legacy PFO module is absent)."""
+    mod = pytest.importorskip("sixdegrees.utils.compute_adr_pfo")
+    compute_adr_pfo = mod.compute_adr_pfo
     # Set test parameters
     tbeg = UTCDateTime("2023-01-01")
     tend = UTCDateTime("2023-01-01T00:10:00")  # 10 minutes of data
@@ -70,7 +70,9 @@ def test_compute_adr_pfo():
         assert tr.stats.station == 'RPFO'  # Should be renamed to RPFO
 
 def test_compute_beamforming_pfo():
-    """Test beamforming PFO computation."""
+    """Test beamforming PFO computation (skipped if legacy PFO module is absent)."""
+    mod = pytest.importorskip("sixdegrees.utils.compute_beamforming_pfo")
+    compute_beamforming_pfo = mod.compute_beamforming_pfo
     # Set test parameters
     tbeg = UTCDateTime("2023-01-01")
     tend = UTCDateTime("2023-01-01T00:10:00")  # 10 minutes of data

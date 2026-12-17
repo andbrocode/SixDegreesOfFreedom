@@ -57,11 +57,11 @@ def plot_velocities(sd, velocity_results: Dict, vmax: Optional[float]=None,
     if data_type.lower() == "velocity":
         # Velocity mode: rotation (rad) and velocity (m/s)
         if unitscale == 'nano':
-            rot_scale, rot_unit = 1e9, f"nrad"
-            tra_scale, tra_unit = 1e6, f"$\mu$m/s"
+            rot_scale, rot_unit = 1e9, "nrad"
+            tra_scale, tra_unit = 1e6, r"$\mu$m/s"
         elif unitscale == 'micro':
-            rot_scale, rot_unit = 1e6, f"$\mu$rad"
-            tra_scale, tra_unit = 1e3, f"mm/s"
+            rot_scale, rot_unit = 1e6, r"$\mu$rad"
+            tra_scale, tra_unit = 1e3, "mm/s"
         else:
             raise ValueError(f"Invalid unitscale: {unitscale}. Valid options are: 'nano', 'micro'")
         rot_label = "Angle"
@@ -69,11 +69,11 @@ def plot_velocities(sd, velocity_results: Dict, vmax: Optional[float]=None,
     else:
         # Acceleration mode (default): rotation rate (rad/s) and acceleration (m/s²)
         if unitscale == 'nano':
-            rot_scale, rot_unit = 1e9, f"nrad/s"
-            tra_scale, tra_unit = 1e6, f"$\mu$m/s$^2$"
+            rot_scale, rot_unit = 1e9, "nrad/s"
+            tra_scale, tra_unit = 1e6, r"$\mu$m/s$^2$"
         elif unitscale == 'micro':
-            rot_scale, rot_unit = 1e6, f"$\mu$rad/s"
-            tra_scale, tra_unit = 1e3, f"mm/s$^2$"
+            rot_scale, rot_unit = 1e6, r"$\mu$rad/s"
+            tra_scale, tra_unit = 1e3, r"mm/s$^2$"
         else:
             raise ValueError(f"Invalid unitscale: {unitscale}. Valid options are: 'nano', 'micro'")
         rot_label = "Rotation rate"

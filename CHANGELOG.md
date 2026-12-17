@@ -13,6 +13,12 @@ Bug-fix and feature release correcting right-hand-rule gravitational tilt remova
 - **New plotting utility `sixdegrees.plots.plot_tilt_correction`**: 4-panel horizontal waveform and removed-tilt residual (`Δ = before - after`) plot with per-component RMS and percentage variance reduction metrics (demonstrated in `examples/XROMY_analysis_demo1.ipynb`).
 - **`sixdegrees.replace_values_in_window`**: When `raw=True`, applies masking to **both** `self.st` and `self.st0` (matching its docstring and `polarity_stream`/`correct_tilt`), instead of skipping `self.st`.
 - **`sixdegrees.compute_dispersion_curve`**: Added optional `raw: bool = True` parameter (default unchanged) so callers can pass `raw=False` to preserve glitch masking or tilt correction applied to `self.st`.
+- **Phase-velocity magnitude (`compute_velocities`, `compute_velocities_optimized`, `compute_velocity_for_window`)**: Stores unsigned phase speeds `abs(slope)` across all windowed velocity estimators (consistent with `compute_dispersion_curve`) so Rayleigh phase velocities remain positive even when `HZ` has not been pre-inverted or a window heading reverses polarity.
+
+### Packaging, exports, and Python 3.12 compatibility
+
+- **Python 3.12 compatibility**: Relaxed `pandas` upper bound from `<2.0.0` to `<3.0.0` in `pyproject.toml` and `setup.py`, and converted LaTeX `\mu` string literals to raw strings (`r"..."`) to eliminate Python 3.12+ `SyntaxWarning`s.
+- **Package exports & distribution**: Cleaned stale symbols from `sixdegrees.plots.__all__` (exporting `plot_backazimuth_map` and `plot_event_overview`), included `src/sixdegrees/py.typed` in `MANIFEST.in`, and updated `.gitignore` for build artifacts.
 
 ### Array-derived rotation (ADR) and regression
 
